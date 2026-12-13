@@ -60,3 +60,18 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
 - **2026-12-13 (nube)**: primer intento del dueño. La celda 2 falló con `FileNotFoundError` porque pegó un
   enlace de Drive y el campo solo aceptaba rutas. Se agregó `desde_drive()` (commit `a0d41f5`).
   **Pendiente**: correr las celdas 1 a 4 con el modelo real y escuchar la muestra.
+- **2026-12-13 (local, Chrome, T4)**: primera corrida real de las celdas 1 a 4.
+  - Celda 1: bien (Tesla T4, Drive montado). Ojo: también hay que correr la celda oculta `%%writefile`.
+    Cada vez que se recarga el cuaderno Colab vuelve a mostrar «Google no creó este notebook»: lo acepta el dueño.
+  - Celda 2: el enlace de compartir de Drive funcionó (pide «acceder a tus credenciales», lo acepta el dueño).
+    Una nota de 56 s se recorta sola a 14 s de habla.
+  - Celda 3: un PDF de novela ligera → 2069 párrafos, 2533 frases, 10 partes. **Detalles por arreglar**:
+    la parte 2 es la página del índice del PDF (título con «........», ~4 min de audio basura) y las partes 4 y 9
+    salen sin título. Además la celda imprime un `0` suelto al final (el valor que devuelve `correr`).
+  - Celda 4: falló con `RuntimeError: operator torchvision::nms does not exist` (chatterbox baja torch a 2.6.0
+    y el torchvision de Colab queda desfasado). **Arreglado** fijando `torchvision==0.21.0` en el pip de la celda 1
+    (commit `bdc1369`). Con eso el modelo `latam` (`t3_es_mx_latam.safetensors`) se descargó y cargó bien vía
+    `list_repo_files` + `from_local`, y generó `prueba.wav` de 21 s en ~20 s en la T4.
+    Avisos sin importancia: HF sin token, `LoRACompatibleLinear` y `sdp_kernel` obsoletos.
+  - **Pendiente**: que el dueño escuche la muestra y ajuste expresividad o modelo (`v3`); quitar la página
+    del índice y los capítulos sin título en la celda 3; probar la celda 5 con `--partes 1-2`.
