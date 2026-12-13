@@ -155,8 +155,8 @@ correr(BASE + ["--listar"])
     md("## 4. Probar la voz"),
     py("""
 #@title ▶ Escuchar una muestra
-#@markdown **Modelo**: `latam` es el entrenado para español de Latinoamérica; `v3` es el multilingüe (el acento lo toma de tu muestra).
-modelo = "latam"  #@param ["latam", "v3"]
+#@markdown **Modelo**: `v3` es el multilingüe (el acento lo toma de tu muestra); `latam` es el entrenado para español de Latinoamérica.
+modelo = "v3"  #@param ["v3", "latam"]
 #@markdown **Expresividad**: más alto = más emoción y algo más rápido. Para narrar, 0.4 a 0.6.
 expresividad = 0.5  #@param {type:"slider", min:0.25, max:1.0, step:0.05}
 #@markdown **Fidelidad al ritmo**: más bajo = habla más pausada y natural; si suena apurado, bájalo a 0.3.

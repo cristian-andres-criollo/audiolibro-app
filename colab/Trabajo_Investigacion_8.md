@@ -75,5 +75,6 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     Avisos sin importancia: HF sin token, `LoRACompatibleLinear` y `sdp_kernel` obsoletos.
   - Con `v3` (`from_pretrained`, 6 archivos de HF) también funcionó: `prueba.wav` de 20 s. Ambos modelos
     escriben el mismo `prueba.wav`, así que la muestra anterior se pierde al cambiar de modelo.
-  - **Pendiente**: que el dueño compare `latam` contra `v3` y elija modelo y expresividad; quitar la página
+  - **Decisión del dueño: se queda con `v3`.** Quedó como valor por defecto de la celda 4.
+  - **Pendiente**: afinar expresividad/ritmo si hace falta; quitar la página
     del índice y los capítulos sin título en la celda 3; probar la celda 5 con `--partes 1-2`.
