@@ -388,14 +388,22 @@ function closeSheet(fromHistory = false) {
   sheetOpen = false;
   $('sheet').hidden = true;
   $('scrim').hidden = true;
-  if (!fromHistory) history.back();
+  if (!fromHistory) {
+    ignoreNextPop = true;
+    history.back();
+  }
 }
+let ignoreNextPop = false;
 $('scrim').addEventListener('click', () => closeSheet());
 
 window.addEventListener('popstate', async e => {
+  if (ignoreNextPop) { ignoreNextPop = false; return; }
   if (sheetOpen) { closeSheet(true); return; }
   const st = e.state as { view?: string; id?: string } | null;
-  if (st?.view === 'player' && st.id) await openBook(st.id, true);
+  if (st?.view === 'player' && st.id) {
+    if (book?.id === st.id && !$('player').hidden) return;
+    await openBook(st.id, true);
+  }
   else await showLibrary();
 });
 
