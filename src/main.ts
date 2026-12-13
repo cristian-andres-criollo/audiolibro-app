@@ -353,7 +353,7 @@ async function openBook(id: string, fromHistory = false) {
   $('library').hidden = true;
   $('player').hidden = false;
   $('mini').hidden = true;
-  if (!fromHistory) history.pushState({ view: 'player', id }, '', `#/libro/${id}`);
+  if (!fromHistory) history.pushState({ view: 'player', id }, '', `#libro-${id}`);
   applyViewMode();
   renderReader(true);
   updatePlayer();
@@ -887,7 +887,7 @@ async function start() {
     : 'Versión web de prueba · en el celular usa la app';
 
   const st = await engine.state();
-  const routeId = location.hash.match(/^#\/libro\/(.+)$/)?.[1];
+  const routeId = location.hash.match(/^#(?:\/libro\/|libro-)(.+)$/)?.[1];
   history.replaceState({ view: 'library' }, '', location.pathname);
   await renderLibrary();
   const target = routeId || (st.playing ? st.bookId : null);

@@ -148,7 +148,7 @@ export class WebEngine implements Engine {
   async setStopAt(index: number) { this.stopAt = index; }
 
   // Con ?demo-voces en la URL se simulan las voces naturales para probar la interfaz en el PC.
-  private demo = new URLSearchParams(location.search).has('demo-voces');
+  private demo = !!import.meta.env.VITE_DEMO_VOCES || new URLSearchParams(location.search).has('demo-voces');
 
   async neuralStatus(): Promise<NeuralStatus> {
     if (this.demo) return { available: true, installed: localStorage.getItem('demo-voces') === '1', downloading: false, sizeBytes: 123 * 1048576 };
