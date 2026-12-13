@@ -1,10 +1,14 @@
 import type { BookMeta } from '../types';
 
+/** Pares de color (claro, oscuro) para las portadas. */
 const PALETTES: [string, string][] = [
-  ['#ff7a59', '#6a2ff0'], ['#f6c065', '#e0533d'], ['#3fc9a5', '#1b4f8f'], ['#f29bb0', '#3b2b7a'],
-  ['#b77cf5', '#f06aa8'], ['#13a397', '#1e2a5e'], ['#f58a5b', '#7a1f4b'], ['#5aa9f7', '#2b3a9e'],
-  ['#e8a33d', '#4a2b5e'], ['#8fb3ff', '#4a2f9c'], ['#5fd0c0', '#2f6d9e'], ['#ff9a8b', '#c0397a'],
+  ['#ff8a5c', '#5b2bd6'], ['#f6c065', '#d9452f'], ['#46d1ad', '#17457f'], ['#f5a3b7', '#36277a'],
+  ['#c28cff', '#e05595'], ['#1fb5a5', '#192654'], ['#ff9f6b', '#6f1945'], ['#6cb6ff', '#25318f'],
+  ['#efb04a', '#3e2652'], ['#9cc0ff', '#43299a'], ['#6fdcc7', '#2a5f93'], ['#ffad9e', '#b12f6f'],
+  ['#e6d3a3', '#5a3a22'], ['#b7e07a', '#2d5a3c'],
 ];
+
+const LABEL: Record<BookMeta['format'], string> = { pdf: 'PDF', epub: 'EPUB', txt: 'TEXTO', audio: 'AUDIO' };
 
 function hash(s: string): number {
   let n = 2166136261;
@@ -12,28 +16,51 @@ function hash(s: string): number {
   return n;
 }
 
-/** Portada generada a partir del título (los PDF no traen portada utilizable). */
-export function coverEl(book: Pick<BookMeta, 'id' | 'title' | 'format'>, size: 'sm' | 'md' | 'lg' = 'md'): HTMLElement {
+type BookLike = Pick<BookMeta, 'id' | 'title' | 'format'>;
+
+/** Colores de la portada: los usa también el fondo del reproductor. */
+export function coverColors(book: BookLike): [string, string] {
+  return PALETTES[hash(book.id + book.title) % PALETTES.length];
+}
+
+/** Portada generada a partir del título, con cuatro estilos distintos según el libro. */
+export function coverEl(book: BookLike, size: 'sm' | 'md' | 'lg' = 'md'): HTMLElement {
   const h = hash(book.id + book.title);
-  const [a, b] = PALETTES[h % PALETTES.length];
-  const angle = 120 + (h % 60);
+  const [a, b] = coverColors(book);
+  const style = (h >> 7) % 4;
   const el = document.createElement('div');
-  el.className = `cover cover-${size}`;
-  el.style.background = `radial-gradient(circle at ${20 + (h % 50)}% ${15 + ((h >> 3) % 40)}%, rgba(255,255,255,.28), transparent 45%), linear-gradient(${angle}deg, ${a}, ${b})`;
+  el.className = `cover cover-${size} cv-${style}`;
+  el.style.setProperty('--a', a);
+  el.style.setProperty('--b', b);
+  el.style.setProperty('--ang', `${120 + (h % 60)}deg`);
+  el.style.setProperty('--x', `${20 + (h % 50)}%`);
+  el.style.setProperty('--y', `${15 + ((h >> 3) % 40)}%`);
+  if (size === 'sm') return el;
 
-  const fmt = document.createElement('span');
-  fmt.className = 'cover-fmt';
-  fmt.textContent = book.format.toUpperCase();
-
+  const add = (cls: string, text = '') => {
+    const s = document.createElement('span');
+    s.className = cls;
+    if (text) s.textContent = text;
+    el.append(s);
+    return s;
+  };
+  if (style === 0) {
+    const ring = add('cv-ring');
+    ring.style.right = `${-24 + (h % 30)}%`;
+    ring.style.top = `${-20 + ((h >> 5) % 30)}%`;
+    add('cv-ring small').style.left = `${-10 + ((h >> 9) % 20)}%`;
+  } else if (style === 2) {
+    add('cv-letter', [...book.title.trim()][0]?.toUpperCase() ?? 'A');
+  } else if (style === 3) {
+    add('cv-sun');
+  }
+  add('cv-label', LABEL[book.format] ?? '');
+  const body = add('cv-body');
   const title = document.createElement('span');
-  title.className = 'cover-title';
+  title.className = 'cv-title';
   title.textContent = book.title;
-
-  const ring = document.createElement('span');
-  ring.className = 'cover-ring';
-  ring.style.right = `${-20 + (h % 30)}%`;
-  ring.style.top = `${-25 + ((h >> 5) % 30)}%`;
-
-  el.append(ring, fmt, title);
+  const rule = document.createElement('span');
+  rule.className = 'cv-rule';
+  body.append(title, rule);
   return el;
 }

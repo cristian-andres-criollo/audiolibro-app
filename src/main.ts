@@ -2,96 +2,54 @@ import './styles.css';
 import type { BookContent, BookMeta, Section } from './types';
 import { detectFormat, extractFile } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
-import { audioSources, deleteAudio, saveAudioFile } from './storage/audio';
 import { toSpeech } from './extract/chunk';
+import { audioSources, deleteAudio, saveAudioFile } from './storage/audio';
 import { deleteBook, getBook, getContent, getSetting, listBooks, requestPersistence, saveBook, setSetting } from './storage/db';
 import { createEngine } from './tts';
 import {
   NEURAL_VOICES, isNeural, neuralVoiceId, neuralVoiceName, sortVoices,
   type Engine, type NeuralStatus, type VoiceInfo,
 } from './tts/engine';
-import { coverEl } from './ui/cover';
-import { icon, iconEl, type IconName } from './ui/icons';
+import { coverColors, coverEl } from './ui/cover';
+import { $, bar, btn, clock, h, haptic, humanDuration, hydrateIcons, newId, toast } from './ui/dom';
+import { iconEl, type IconName } from './ui/icons';
+import { lastWeek, loadStats, streak, tickListening, todaySeconds } from './ui/stats';
 
-// ─────────────────────────── utilidades ───────────────────────────
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-
-type Child = Node | string | null | false | undefined;
-function h<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { class?: string; data?: Record<string, string> } = {},
-  ...children: Child[]
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  const { class: cls, data, ...rest } = props;
-  if (cls) el.className = cls;
-  if (data) Object.assign(el.dataset, data);
-  Object.assign(el, rest);
-  for (const c of children) if (c) el.append(c);
-  return el;
-}
-
-function btn(cls: string, content: Child[], onClick: (e: MouseEvent) => void, label?: string) {
-  const b = h('button', { class: cls }, ...content);
-  if (label) b.ariaLabel = label;
-  b.addEventListener('click', onClick);
-  return b;
-}
-
-/** Rellena los elementos con data-icon="nombre". */
-function hydrateIcons(root: ParentNode = document) {
-  root.querySelectorAll<HTMLElement>('[data-icon]').forEach(el => {
-    if (el.querySelector('.ic')) return;
-    el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon as IconName, Number(el.dataset.size) || 22));
-  });
-}
+const COLAB_URL = 'https://colab.research.google.com/github/cristian-andres-criollo/audiolibro-app/blob/fase-1-app-android/colab/Audiolibro_voz_clonada.ipynb';
 
 /** Caracteres por segundo aproximados de una voz en español a 1×. */
 const CHARS_PER_SEC = 13;
 
-function clock(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  const hh = Math.floor(s / 3600);
-  const mm = Math.floor((s % 3600) / 60);
-  const ss = s % 60;
-  return hh ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${mm}:${String(ss).padStart(2, '0')}`;
-}
-
-function humanDuration(seconds: number): string {
-  const m = Math.round(seconds / 60);
-  if (m < 1) return 'menos de 1 min';
-  if (m < 60) return `${m} min`;
-  const hh = Math.floor(m / 60);
-  const mm = m % 60;
-  return mm ? `${hh} h ${mm} min` : `${hh} h`;
-}
-
-function newId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-}
-
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
-function toast(text: string, ms = 3200) {
-  const t = $('toast');
-  t.textContent = text;
-  t.hidden = false;
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
-}
-
 // ─────────────────────────── estado ───────────────────────────
+type Tab = 'home' | 'library' | 'settings';
+type Filter = 'all' | 'progress' | 'new' | 'done' | 'audio';
+type Sort = 'recent' | 'title' | 'progress' | 'added';
+type Theme = 'system' | 'dark' | 'light' | 'sepia';
+
 let engine: Engine;
 let rate = 1;
 let voiceId: string | null = null;
 let quality = 6;
-let viewMode: 'text' | 'cover' = 'text';
+let viewMode: 'text' | 'cover' = 'cover';
+let theme: Theme = 'system';
+let readerSize = 1.2;
+let readerFont: 'serif' | 'sans' = 'serif';
 let neural: NeuralStatus = { available: false, installed: false, downloading: false, sizeBytes: 0 };
 let dlProgress = 0;
 let bannerDismissed = false;
 
+let tab: Tab = 'home';
+let libFilter: Filter = 'all';
+let libSort: Sort = 'recent';
+let libLayout: 'grid' | 'rows' = 'grid';
+let libQuery = '';
+let books: BookMeta[] = [];
+
 let book: BookMeta | null = null;
 let content: BookContent | null = null;
 let charOffsets: number[] = [];
+/** Audiolibro grabado: segundo (a 1×) donde empieza cada archivo. */
+let fileOffsets: number[] = [];
 let current = 0;
 let playing = false;
 let buffering = false;
@@ -100,98 +58,198 @@ let sleepEndsAt = 0;
 let sleepTick: ReturnType<typeof setInterval> | null = null;
 
 const pctOf = (b: BookMeta, pos = b.position) => (b.totalChunks > 1 ? Math.round((pos / (b.totalChunks - 1)) * 100) : 0);
-const secondsLeft = (b: BookMeta, pct: number) =>
-  ((b.duration ?? b.totalChars / CHARS_PER_SEC) * (1 - pct / 100)) / rate;
 const listenTime = (b: BookMeta) => b.duration ?? b.totalChars / CHARS_PER_SEC;
-/** Audiolibro grabado: segundo (a 1×) donde empieza cada archivo. */
-let fileOffsets: number[] = [];
+const secondsLeft = (b: BookMeta, pct: number) => (listenTime(b) * (1 - pct / 100)) / rate;
+const isNew = (b: BookMeta) => b.position === 0 && !b.finished;
+const inProgress = (b: BookMeta) => b.position > 0 && !b.finished;
 
-// ─────────────────────────── biblioteca ───────────────────────────
-const fileInput = $<HTMLInputElement>('fileInput');
+function bookStatus(b: BookMeta): string {
+  if (b.finished) return 'Terminado';
+  const pct = pctOf(b);
+  return pct ? `${pct}% · quedan ${humanDuration(secondsLeft(b, pct))}` : `${humanDuration(listenTime(b) / rate)} de escucha`;
+}
 
-async function renderLibrary() {
-  const books = await listBooks();
-  $('libCount').textContent = books.length ? `${books.length} documento${books.length > 1 ? 's' : ''}` : 'Tu biblioteca';
-  $('emptyState').hidden = books.length > 0;
-  $('allTitle').hidden = books.length < 2;
-  renderBanner();
+// ─────────────────────────── apariencia ───────────────────────────
+function applyAppearance() {
+  const root = document.documentElement;
+  if (theme === 'system') delete root.dataset.theme;
+  else root.dataset.theme = theme;
+  root.style.setProperty('--reader-size', `${readerSize}rem`);
+  root.style.setProperty('--reader-font', readerFont === 'serif' ? 'var(--serif)' : 'var(--sans)');
+  const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', bg || '#0e0d12');
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyAppearance);
 
-  // Continuar escuchando: el último que se abrió y no terminó.
-  const cont = books.find(b => !b.finished && b.position > 0) ?? null;
-  const wrap = $('continueWrap');
-  wrap.replaceChildren();
-  if (cont) {
-    const pct = pctOf(cont);
-    const play = btn('round-btn accent', [iconEl('play', 22)], async e => {
-      e.stopPropagation();
-      await openBook(cont.id);
-      if (!playing) await togglePlay();
-    }, 'Seguir escuchando');
-    const bar = h('div', { class: 'bar' }, h('div'));
-    (bar.firstChild as HTMLElement).style.width = `${pct}%`;
-    const hero = h('div', { class: 'hero' },
-      coverEl(cont, 'md'),
-      h('div', {},
-        h('p', { class: 'eyebrow', textContent: 'Continuar escuchando' }),
-        h('h3', { textContent: cont.title }),
-        h('p', { class: 'meta', textContent: `${pct}% · quedan ${humanDuration(secondsLeft(cont, pct))}` }),
-        h('div', { class: 'hero-actions' }, play, bar),
-      ),
-    );
-    hero.addEventListener('click', () => openBook(cont.id));
-    wrap.append(hero);
+// ─────────────────────────── navegación ───────────────────────────
+function setTab(next: Tab, push = true) {
+  if (push && next !== tab) {
+    if (tab === 'home' && next !== 'home') history.pushState({ view: 'tab', tab: next }, '');
+    else history.replaceState({ view: 'tab', tab: next }, '');
   }
+  tab = next;
+  document.querySelectorAll<HTMLElement>('.tab').forEach(s => { s.hidden = s.dataset.tab !== next; });
+  document.querySelectorAll<HTMLElement>('#nav button').forEach(b => b.classList.toggle('on', b.dataset.go === next));
+  window.scrollTo({ top: 0 });
+  if (next === 'home') renderHome();
+  else if (next === 'library') renderLibrary();
+  else void renderSettings();
+}
+document.querySelectorAll<HTMLElement>('#nav button').forEach(b =>
+  b.addEventListener('click', () => { haptic(5); setTab(b.dataset.go as Tab); }));
 
-  const grid = $('grid');
-  grid.replaceChildren();
-  for (const b of books) {
-    if (cont && b.id === cont.id && books.length > 1) continue;
-    const pct = pctOf(b);
-    const bar = h('div', { class: 'bar' }, h('div'));
-    (bar.firstChild as HTMLElement).style.width = `${pct}%`;
-    const menu = btn('menu', [iconEl('more', 18)], e => { e.stopPropagation(); openBookMenu(b); }, 'Opciones');
-    const card = h('div', { class: 'book-card', role: 'button', tabIndex: 0 },
-      coverEl(b, 'md'),
-      b.finished ? h('span', { class: 'done-badge', textContent: '✓ Terminado' }) : null,
-      menu,
-      h('h3', { textContent: b.title }),
-      h('p', { class: 'meta', textContent: b.finished ? 'Terminado' : pct ? `${pct}% · quedan ${humanDuration(secondsLeft(b, pct))}` : `${humanDuration(secondsLeft(b, 0))} de escucha` }),
-      pct && !b.finished ? bar : null,
-    );
-    card.addEventListener('click', () => openBook(b.id));
-    grid.append(card);
-  }
+async function refreshBooks() {
+  books = await listBooks();
+  if (tab === 'home') renderHome();
+  else if (tab === 'library') renderLibrary();
   updateMini();
+}
+
+// ─────────────────────────── inicio ───────────────────────────
+function greeting(): string {
+  const hr = new Date().getHours();
+  return hr < 12 ? 'Buenos días' : hr < 19 ? 'Buenas tardes' : 'Buenas noches';
+}
+
+function statTile(ic: IconName, value: string, label: string, extra?: Node) {
+  return h('div', { class: 'stat' }, iconEl(ic, 20), h('b', { textContent: value }), h('span', { textContent: label }), extra);
+}
+
+function renderHome() {
+  $('greeting').textContent = greeting();
+  const d = new Date().toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+  $('greetDate').textContent = d.charAt(0).toUpperCase() + d.slice(1);
+  const empty = books.length === 0;
+  $('emptyState').hidden = !empty;
+  $('homeContent').hidden = empty;
+  renderBanner();
+  if (empty) return;
+
+  // Estadísticas
+  const today = Math.round(todaySeconds() / 60);
+  const week = lastWeek();
+  const max = Math.max(...week, 60);
+  const bars = h('div', { class: 'week' });
+  for (const s of week) {
+    const i = h('i', { class: s >= 60 ? 'on' : '' });
+    i.style.height = `${Math.max(12, (s / max) * 100)}%`;
+    bars.append(i);
+  }
+  const weekMin = Math.round(week.reduce((a, b) => a + b, 0) / 60);
+  const days = streak();
+  $('stats').replaceChildren(
+    statTile('clock', today < 60 ? `${today} min` : humanDuration(today * 60), 'Hoy'),
+    statTile('flame', `${days} ${days === 1 ? 'día' : 'días'}`, 'Racha'),
+    h('div', { class: 'stat' }, h('b', { textContent: weekMin < 60 ? `${weekMin} min` : humanDuration(weekMin * 60) }), h('span', { textContent: 'Esta semana' }), bars),
+  );
+
+  // Continuar escuchando
+  const going = books.filter(inProgress).sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
+  const cont = $('continueShelf');
+  cont.replaceChildren();
+  if (going.length) {
+    const shelf = h('div', { class: 'shelf' });
+    for (const b of going.slice(0, 8)) {
+      const pct = pctOf(b);
+      const card = h('div', { class: 'cont-card card-press', role: 'button', tabIndex: 0 },
+        coverEl(b, 'md'),
+        h('div', { class: 'info' },
+          h('h3', { textContent: b.title }),
+          h('p', { class: 'sub', textContent: `Quedan ${humanDuration(secondsLeft(b, pct))}` }),
+          h('div', { class: 'row' },
+            btn('play-sm', [iconEl(book?.id === b.id && playing ? 'pause' : 'play', 20)], async e => {
+              e.stopPropagation();
+              haptic();
+              if (book?.id === b.id) { await togglePlay(); return; }
+              await openBook(b.id, { show: false });
+              await togglePlay();
+            }, 'Escuchar'),
+            bar(pct), h('span', { class: 'pct', textContent: `${pct}%` }),
+          ),
+        ),
+      );
+      card.style.setProperty('--a', coverColors(b)[0]);
+      card.addEventListener('click', () => openBook(b.id));
+      shelf.append(card);
+    }
+    cont.append(h('div', { class: 'section-head' }, h('h2', { textContent: 'Continuar escuchando' })), shelf);
+  }
+
+  // Agregados recientemente
+  const recent = [...books].sort((a, b) => b.addedAt - a.addedAt).slice(0, 12);
+  const rec = $('recentShelf');
+  const shelf = h('div', { class: 'shelf' });
+  for (const b of recent) {
+    const card = h('div', { class: 'mini-book card-press', role: 'button', tabIndex: 0 },
+      coverEl(b, 'md'), h('h4', { textContent: b.title }), h('span', { textContent: b.finished ? 'Terminado' : isNew(b) ? 'Sin empezar' : `${pctOf(b)}%` }));
+    card.addEventListener('click', () => openBook(b.id));
+    shelf.append(card);
+  }
+  rec.replaceChildren(
+    h('div', { class: 'section-head' }, h('h2', { textContent: 'Agregados recientemente' }), btn('', ['Ver todo'], () => setTab('library'))),
+    shelf,
+  );
+
+  // Voz clonada
+  $('cloneCard').replaceChildren(cloneCard());
+}
+
+function cloneCard() {
+  return h('div', { class: 'promo' },
+    iconEl('wand', 28),
+    h('h3', { textContent: 'Escucha tus libros con tu propia voz' }),
+    h('p', { textContent: 'Graba 15 segundos y genera el audiolibro gratis en Google Colab, con acento latino.' }),
+    btn('btn sm', ['Cómo hacerlo'], () => openCloneSheet()),
+  );
+}
+
+function openCloneSheet() {
+  const link = h('a', { class: 'btn primary block', href: COLAB_URL, target: '_blank', rel: 'noopener' }, iconEl('external', 18), 'Abrir el cuaderno en Colab');
+  openSheet(
+    h('h3', { textContent: 'Tu voz, leyendo tus libros' }),
+    h('p', { class: 'hint', textContent: 'El audio se genera en la GPU gratis de Google y queda en tu Drive. Luego lo traes a la app.' }),
+    h('ol', { class: 'how' },
+      li('Abre el cuaderno y elige ', b('Entorno → Cambiar tipo → GPU T4'), '.'),
+      li('Sube una ', b('nota de voz de 10 a 20 s'), ' leyendo con calma, sin ruido.'),
+      li('Sube el libro y escucha la muestra. Ajusta si hace falta.'),
+      li('Genera el audiolibro: queda en ', b('Drive → Audiolibros'), '.'),
+      li('Descarga el ', b('.zip'), ' y aquí toca ', b('+'), ' para importarlo.'),
+    ),
+    link,
+    h('p', { class: 'hint', style: 'text-align:center;margin-top:.8rem' } as never, 'Usa tu voz o la de alguien que te dé permiso.'),
+  );
+  function li(...c: (Node | string)[]) { return h('li', {}, h('span', {}, ...c)); }
+  function b(t: string) { return h('b', { textContent: t }); }
 }
 
 /** Aviso para descargar la voz natural (solo en Android, si aún no está). */
 function renderBanner() {
   const el = $('voiceBanner');
-  const show = neural.available && !neural.installed && !bannerDismissed;
+  const show = neural.available && !neural.installed && !bannerDismissed && books.length > 0;
   el.hidden = !show;
   if (!show) return;
   el.className = 'banner';
   const mb = Math.round(neural.sizeBytes / 1048576);
   el.replaceChildren(
-    h('div', { class: 'banner-top' }, iconEl('sparkle', 26),
+    h('div', { class: 'banner-top' }, h('span', { class: 'banner-ic' }, iconEl('sparkle', 24)),
       h('div', {}, h('h3', { textContent: 'Activa la voz natural' }),
-        h('p', { textContent: `10 voces que suenan humanas, generadas en tu celular sin internet. Se descarga una vez (${mb} MB).` }))),
+        h('p', { textContent: `10 voces que suenan humanas, sin internet. Se descarga una vez (${mb} MB).` }))),
     neural.downloading ? downloadProgressEl() : h('div', { class: 'row' },
-      btn('btn accent', [iconEl('download', 18), 'Descargar'], () => startDownload()),
-      btn('btn ghost', ['Ahora no'], () => { bannerDismissed = true; void setSetting('bannerDismissed', true); renderBanner(); }),
+      btn('btn primary sm', [iconEl('download', 18), 'Descargar'], () => startDownload()),
+      btn('btn ghost sm', ['Ahora no'], () => { bannerDismissed = true; void setSetting('bannerDismissed', true); renderBanner(); }),
     ),
   );
 }
 
 function downloadProgressEl() {
-  const bar = h('div', { class: 'bar' }, h('div', { data: { dlBar: '' } }));
-  (bar.firstChild as HTMLElement).style.width = `${Math.round(dlProgress * 100)}%`;
+  const b = bar(dlProgress * 100);
+  (b.firstChild as HTMLElement).dataset.dlBar = '';
   return h('div', { class: 'dl-progress' },
     h('div', { class: 'row', style: 'justify-content:space-between;margin:0 0 .5rem' } as never,
       h('span', { data: { dlText: '' }, style: 'font-size:.85rem;color:var(--muted)', textContent: dlText() } as never),
-      btn('btn ghost', ['Cancelar'], () => engine.cancelDownload()),
+      btn('btn ghost sm', ['Cancelar'], () => engine.cancelDownload()),
     ),
-    bar,
+    b,
   );
 }
 
@@ -215,7 +273,7 @@ async function startDownload() {
     await engine.downloadNeural();
     neural = await engine.neuralStatus();
     if (!isNeural(voiceId)) await chooseVoice(neuralVoiceId(0), false);
-    toast('✓ Voz natural lista. Elige la que más te guste en “Voz”.', 4500);
+    toast('Voz natural lista. Elige la que más te guste en “Voz”.', 4500);
   } catch (err) {
     neural = await engine.neuralStatus().catch(() => neural);
     toast((err as Error).message || 'No se pudo descargar la voz.');
@@ -223,14 +281,179 @@ async function startDownload() {
     neural.downloading = false;
     renderBanner();
     refreshVoiceSheet();
+    if (tab === 'settings') void renderSettings();
   }
 }
 
+// ─────────────────────────── biblioteca ───────────────────────────
+const FILTERS: [Filter, string][] = [['all', 'Todos'], ['progress', 'Escuchando'], ['new', 'Sin empezar'], ['done', 'Terminados'], ['audio', 'Voz grabada']];
+const SORTS: [Sort, string][] = [['recent', 'Recientes'], ['added', 'Agregados'], ['title', 'Título'], ['progress', 'Progreso']];
+
+function filterBooks(): BookMeta[] {
+  const q = norm(libQuery.trim());
+  const list = books.filter(b => {
+    if (libFilter === 'progress' && !inProgress(b)) return false;
+    if (libFilter === 'new' && !isNew(b)) return false;
+    if (libFilter === 'done' && !b.finished) return false;
+    if (libFilter === 'audio' && b.format !== 'audio') return false;
+    return !q || norm(b.title).includes(q) || norm(b.fileName).includes(q);
+  });
+  const by: Record<Sort, (a: BookMeta, b: BookMeta) => number> = {
+    recent: (a, b) => b.lastOpenedAt - a.lastOpenedAt,
+    added: (a, b) => b.addedAt - a.addedAt,
+    title: (a, b) => a.title.localeCompare(b.title, 'es'),
+    progress: (a, b) => pctOf(b) - pctOf(a),
+  };
+  return list.sort(by[libSort]);
+}
+
+function renderLibrary() {
+  $('libCount').textContent = books.length ? `${books.length} documento${books.length > 1 ? 's' : ''}` : 'Vacía';
+  const counts: Record<Filter, number> = {
+    all: books.length, progress: books.filter(inProgress).length, new: books.filter(isNew).length,
+    done: books.filter(b => b.finished).length, audio: books.filter(b => b.format === 'audio').length,
+  };
+  $('libChips').replaceChildren(...FILTERS.filter(([f]) => f === 'all' || counts[f] > 0 || f === libFilter).map(([f, label]) =>
+    btn(`chip${libFilter === f ? ' on' : ''}`, [label, h('small', { textContent: String(counts[f]) })], () => {
+      libFilter = f;
+      void setSetting('libFilter', f);
+      renderLibrary();
+    })));
+  $('sortLabel').textContent = SORTS.find(s => s[0] === libSort)![1];
+  $('btnLayout').replaceChildren(iconEl(libLayout === 'grid' ? 'rows' : 'grid', 22));
+  $('btnLayout').ariaLabel = libLayout === 'grid' ? 'Ver como lista' : 'Ver como cuadrícula';
+
+  const list = filterBooks();
+  $('libResult').textContent = libQuery || libFilter !== 'all' ? `${list.length} resultado${list.length === 1 ? '' : 's'}` : '';
+  const empty = $('libEmpty');
+  empty.hidden = list.length > 0;
+  empty.textContent = !books.length ? 'Todavía no hay documentos. Toca + para agregar el primero.'
+    : libQuery ? `Nada coincide con “${libQuery}”.` : 'No hay documentos en esta categoría.';
+
+  const box = $('libList');
+  box.className = libLayout === 'grid' ? 'grid' : 'rows';
+  box.replaceChildren(...list.map(b => libLayout === 'grid' ? bookCard(b) : bookRow(b)));
+}
+
+function bookCard(b: BookMeta) {
+  const pct = pctOf(b);
+  const card = h('div', { class: 'book-card card-press', role: 'button', tabIndex: 0 },
+    coverEl(b, 'md'),
+    b.finished ? h('span', { class: 'badge' }, iconEl('check', 12), 'Terminado')
+      : isNew(b) && Date.now() - b.addedAt < 3 * 86400_000 ? h('span', { class: 'badge new', textContent: 'Nuevo' }) : null,
+    btn('more-btn', [iconEl('more', 18)], e => { e.stopPropagation(); openBookMenu(b); }, 'Opciones'),
+    h('h3', { textContent: b.title }),
+    h('p', { class: 'meta', textContent: bookStatus(b) }),
+    pct && !b.finished ? bar(pct) : null,
+  );
+  card.addEventListener('click', () => openBook(b.id));
+  return card;
+}
+
+function bookRow(b: BookMeta) {
+  const pct = pctOf(b);
+  const row = h('div', { class: 'book-row', role: 'button', tabIndex: 0 },
+    coverEl(b, 'md'),
+    h('div', { class: 'grow' },
+      h('h3', { textContent: b.title }),
+      h('p', { class: 'meta', textContent: `${b.format === 'audio' ? 'Voz grabada · ' : ''}${bookStatus(b)}` }),
+      bar(b.finished ? 100 : pct),
+    ),
+    btn('icon-btn', [iconEl('more', 20)], e => { e.stopPropagation(); openBookMenu(b); }, 'Opciones'),
+  );
+  row.addEventListener('click', () => openBook(b.id));
+  return row;
+}
+
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+let searchTimer: ReturnType<typeof setTimeout>;
+$<HTMLInputElement>('libSearch').addEventListener('input', e => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { libQuery = (e.target as HTMLInputElement).value; renderLibrary(); }, 150);
+});
+$('btnLayout').addEventListener('click', () => {
+  libLayout = libLayout === 'grid' ? 'rows' : 'grid';
+  void setSetting('libLayout', libLayout);
+  renderLibrary();
+});
+$('btnSort').addEventListener('click', () => {
+  openSheet(
+    h('h3', { textContent: 'Ordenar por' }),
+    h('ul', { class: 'list', style: 'margin-top:.6rem' } as never, ...SORTS.map(([s, label]) => h('li', {},
+      btn(`item${libSort === s ? ' active' : ''}`, [h('span', { class: 'grow', textContent: label }), libSort === s ? iconEl('check', 20) : null], () => {
+        libSort = s;
+        void setSetting('libSort', s);
+        closeSheet();
+        renderLibrary();
+      })))),
+  );
+});
+
+function openBookMenu(b: BookMeta) {
+  const item = (ic: IconName, label: string, fn: () => void, cls = '') =>
+    h('li', {}, btn(`item ${cls}`, [iconEl(ic, 22), h('span', { class: 'grow', textContent: label })], fn));
+  openSheet(
+    h('div', { class: 'sheet-book' }, coverEl(b, 'md'),
+      h('div', { class: 'grow' }, h('h3', { textContent: b.title }),
+        h('p', { textContent: [b.format === 'audio' ? 'Audiolibro con voz grabada' : b.fileName, b.pageCount ? `${b.pageCount} páginas` : '', humanDuration(listenTime(b))].filter(Boolean).join(' · ') }),
+        h('p', { textContent: bookStatus(b) }))),
+    h('ul', { class: 'list' },
+      item('play', isNew(b) ? 'Empezar a escuchar' : 'Seguir escuchando', async () => {
+        closeSheet();
+        await openBook(b.id);
+        if (!playing) await togglePlay();
+      }),
+      item('refresh', 'Empezar desde el principio', async () => {
+        b.position = 0;
+        b.finished = false;
+        await saveBook(b);
+        if (book?.id === b.id) await jump(0);
+        closeSheet();
+        await refreshBooks();
+      }),
+      item('check', b.finished ? 'Marcar como no terminado' : 'Marcar como terminado', async () => {
+        b.finished = !b.finished;
+        await saveBook(b);
+        closeSheet();
+        await refreshBooks();
+      }),
+      item('trash', 'Eliminar de la biblioteca', async () => {
+        if (!confirm(`¿Eliminar "${b.title}"?`)) return;
+        const st = await engine.state();
+        if (st.bookId === b.id) await engine.pause();
+        if (book?.id === b.id) { book = null; content = null; }
+        await deleteBook(b.id);
+        if (b.format === 'audio') await deleteAudio(b.id).catch(() => {});
+        closeSheet();
+        toast('Eliminado de la biblioteca');
+        await refreshBooks();
+      }, 'danger'),
+    ),
+  );
+}
+
+// ─────────────────────────── importar ───────────────────────────
+const fileInput = $<HTMLInputElement>('fileInput');
 fileInput.addEventListener('change', async () => {
   const file = fileInput.files?.[0];
   fileInput.value = '';
   if (file) await importFile(file);
 });
+
+function importProgress(title: string) {
+  if (tab !== 'home') setTab('home');
+  const card = $('importCard');
+  card.hidden = false;
+  $('importTitle').textContent = title;
+  $('importLabel').textContent = 'Preparando…';
+  $('importBar').style.width = '0%';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  return {
+    set(text: string, pct: number) { $('importLabel').textContent = text; $('importBar').style.width = `${Math.round(pct)}%`; },
+    done() { card.hidden = true; },
+  };
+}
 
 async function importFile(file: File) {
   if (isAudiobookFile(file)) return importAudiobook(file);
@@ -239,19 +462,9 @@ async function importFile(file: File) {
     toast('Ese tipo de archivo no lo leo todavía. Usa PDF, EPUB, TXT o un audiolibro .zip.');
     return;
   }
-  const card = $('importCard');
-  const label = $('importLabel');
-  const bar = $('importBar');
-  card.hidden = false;
-  label.textContent = `Abriendo ${file.name}…`;
-  bar.style.width = '0%';
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-
+  const p = importProgress(file.name);
   try {
-    const res = await extractFile(file, format, (done, total, text) => {
-      label.textContent = text;
-      bar.style.width = `${Math.round((done / total) * 100)}%`;
-    });
+    const res = await extractFile(file, format, (done, total, text) => p.set(text, (done / total) * 100));
     if (!res.chunks.length) throw new Error(res.warnings[0] ?? 'No encontré texto para leer en este archivo.');
     const id = newId();
     const title = res.title || file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
@@ -265,12 +478,12 @@ async function importFile(file: File) {
     };
     await saveBook(meta, { id, chunks: res.chunks, sections: res.sections, pageStarts: res.pageStarts });
     await requestPersistence();
-    card.hidden = true;
+    p.done();
     if (res.warnings.length) toast(res.warnings[0], 6000);
-    await renderLibrary();
+    await refreshBooks();
     await openBook(id);
   } catch (err) {
-    card.hidden = true;
+    p.done();
     console.error(err);
     toast(`No pude abrir el archivo: ${(err as Error).message ?? err}`, 6000);
   }
@@ -278,13 +491,7 @@ async function importFile(file: File) {
 
 /** Audiolibro grabado con la voz clonada (paquete .zip del cuaderno de Colab). */
 async function importAudiobook(file: File) {
-  const card = $('importCard');
-  const label = $('importLabel');
-  const bar = $('importBar');
-  card.hidden = false;
-  label.textContent = `Abriendo ${file.name}…`;
-  bar.style.width = '0%';
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  const p = importProgress(file.name);
   const id = newId();
   try {
     const pkg = await openAudiobook(file);
@@ -292,10 +499,9 @@ async function importAudiobook(file: File) {
     let done = 0;
     const total = file.size || 1;
     for (let i = 0; i < m.files.length; i++) {
-      label.textContent = `Guardando el audio · parte ${i + 1} de ${m.files.length}`;
       await saveAudioFile(id, i, await pkg.file(i), n => {
         done += n;
-        bar.style.width = `${Math.min(100, Math.round((done / total) * 100))}%`;
+        p.set(`Guardando el audio · parte ${i + 1} de ${m.files.length}`, Math.min(100, (done / total) * 100));
       });
     }
     const chunks = m.chunks.map(c => c.text);
@@ -314,81 +520,176 @@ async function importAudiobook(file: File) {
     const sections = valid.map(s => ({ title: s.title, chunk: s.chunk, level: (s.level ?? 0) - minLevel }));
     await saveBook(meta, {
       id, chunks, sections, pageStarts: [],
-      audio: {
-        voice: m.voice || 'Voz grabada',
-        files: m.files,
-        chunkFile: m.chunks.map(c => c.file),
-        chunkStart: m.chunks.map(c => c.start),
-      },
+      audio: { voice: m.voice || 'Voz grabada', files: m.files, chunkFile: m.chunks.map(c => c.file), chunkStart: m.chunks.map(c => c.start) },
     });
     await requestPersistence();
-    card.hidden = true;
-    await renderLibrary();
+    p.done();
+    await refreshBooks();
     await openBook(id);
   } catch (err) {
-    card.hidden = true;
+    p.done();
     console.error(err);
     await deleteAudio(id).catch(() => {});
     toast(`No pude importar el audiolibro: ${(err as Error).message ?? err}`, 7000);
   }
 }
 
-function openBookMenu(b: BookMeta) {
-  openSheet(
-    h('h3', { textContent: b.title }),
-    h('p', { class: 'hint', textContent: `${b.fileName} · ${b.pageCount ? `${b.pageCount} páginas · ` : ''}${humanDuration(listenTime(b))} de escucha` }),
-    h('ul', { class: 'list' },
-      h('li', {}, btn('item', [iconEl('refresh', 20), h('span', { class: 'grow', textContent: 'Empezar desde el principio' })], async () => {
-        b.position = 0;
-        b.finished = false;
-        await saveBook(b);
-        if (book?.id === b.id) await jump(0);
-        closeSheet();
-        await renderLibrary();
-      })),
-      h('li', {}, btn('item', [iconEl('trash', 20), h('span', { class: 'grow', textContent: 'Eliminar de la biblioteca' })], async () => {
-        if (!confirm(`¿Eliminar "${b.title}"?`)) return;
-        const st = await engine.state();
-        if (st.bookId === b.id) await engine.pause();
-        if (book?.id === b.id) { book = null; content = null; }
-        await deleteBook(b.id);
-        if (b.format === 'audio') await deleteAudio(b.id).catch(() => {});
-        closeSheet();
-        await renderLibrary();
-      })),
+// ─────────────────────────── ajustes ───────────────────────────
+function setting(ic: IconName, color: string, title: string, sub: string, right: Node | string | null, onClick?: () => void) {
+  const icon = h('span', { class: 's-ic' }, iconEl(ic, 20));
+  icon.style.background = color;
+  const body = [icon, h('div', { class: 'grow' }, h('strong', { textContent: title }), sub ? h('small', { textContent: sub }) : null),
+    typeof right === 'string' ? h('span', { class: 'val', textContent: right }) : right,
+    onClick ? h('span', { class: 'chev' }, iconEl('chevron', 18)) : null];
+  if (!onClick) return h('div', { class: 'setting' }, ...body);
+  return btn('setting', body, onClick);
+}
+
+function themePicker(onChange: () => void) {
+  const opts: [Theme, string, string][] = [
+    ['system', 'Sistema', 'linear-gradient(135deg,#f7f4ef 50%,#0e0d12 50%)'],
+    ['dark', 'Oscuro', '#0e0d12'], ['light', 'Claro', '#f7f4ef'], ['sepia', 'Sepia', '#f3e9d7'],
+  ];
+  return h('div', { class: 'seg-full' }, ...opts.map(([t, label, bg]) => {
+    const sw = h('i');
+    sw.style.background = bg;
+    return btn(`theme-opt${theme === t ? ' on' : ''}`, [sw, label], () => {
+      theme = t;
+      void setSetting('theme', t);
+      applyAppearance();
+      onChange();
+    });
+  }));
+}
+
+function textControls(onChange: () => void) {
+  const range = h('input', { type: 'range', min: '0.95', max: '1.75', step: '0.05', value: String(readerSize), ariaLabel: 'Tamaño de letra' });
+  const paint = () => range.style.setProperty('--p', `${((readerSize - 0.95) / 0.8) * 100}%`);
+  paint();
+  range.addEventListener('input', () => {
+    readerSize = Number(range.value);
+    paint();
+    applyAppearance();
+  });
+  range.addEventListener('change', () => { void setSetting('readerSize', readerSize); onChange(); });
+  const fonts = h('div', { class: 'seg' }, ...(['serif', 'sans'] as const).map(f =>
+    btn(readerFont === f ? 'on' : '', [f === 'serif' ? 'Clásica' : 'Moderna'], () => {
+      readerFont = f;
+      void setSetting('readerFont', f);
+      applyAppearance();
+      onChange();
+    })));
+  fonts.style.alignSelf = 'start';
+  return [
+    h('div', { class: 'size-row' }, h('span', { class: 'a-sm', textContent: 'A' }), range, h('span', { class: 'a-lg', textContent: 'A' })),
+    fonts,
+    h('p', { class: 'preview-text' }, 'Nadie la esperaba, pero ', h('mark', { textContent: 'ella sabía que debía volver.' }), ' La casa seguía en pie.'),
+  ];
+}
+
+async function renderSettings() {
+  const body = $('settingsBody');
+  const rerender = () => void renderSettings();
+  let used = '';
+  try {
+    const est = await navigator.storage?.estimate?.();
+    if (est?.usage) used = `${Math.round(est.usage / 1048576)} MB usados`;
+  } catch { /* opcional */ }
+
+  const voiceName = neuralVoiceName(usableVoice()) ?? 'Voz del sistema';
+  const groups: Node[] = [
+    h('p', { class: 'group-title', textContent: 'Lectura' }),
+    h('div', { class: 'group' },
+      setting('voice', '#e0533d', 'Voz', 'La que lee tus documentos', voiceName, () => void openVoiceSheet()),
+      setting('speed', '#d98a1c', 'Velocidad', 'Se aplica a todos los libros', `${+rate.toFixed(2)}×`, () => openRateSheet()),
     ),
-  );
+    h('p', { class: 'group-title', textContent: 'Apariencia' }),
+    h('div', { class: 'group' },
+      h('div', { class: 'setting-block' }, h('strong', { textContent: 'Tema' }), themePicker(rerender)),
+      h('div', { class: 'setting-block' }, h('strong', { textContent: 'Letra del texto' }), ...textControls(rerender)),
+    ),
+    h('p', { class: 'group-title', textContent: 'Voz clonada' }),
+    h('div', { class: 'group' },
+      setting('wand', '#7a3fd1', 'Crear un audiolibro con tu voz', 'Con Google Colab, gratis', null, () => openCloneSheet()),
+      setting('download', '#2f7fd8', 'Importar un audiolibro', 'El .zip que generó Colab', null, () => fileInput.click()),
+    ),
+    h('p', { class: 'group-title', textContent: 'Almacenamiento' }),
+    h('div', { class: 'group' },
+      setting('books', '#2f9e7a', 'Documentos', used, String(books.length)),
+      neural.available ? setting('sparkle', '#c2408f', 'Voces naturales',
+        neural.installed ? 'Instaladas en el celular (~140 MB)' : neural.downloading ? 'Descargando…' : 'No descargadas',
+        neural.installed ? btn('btn ghost sm', ['Borrar'], () => void removeNeural()) : neural.downloading ? null : btn('btn primary sm', ['Descargar'], () => void startDownload())) : null,
+    ),
+    h('p', { class: 'about' }, 'Audiolibro · tu lector personal', h('br'),
+      engine.kind === 'native' ? 'Sigue leyendo con la pantalla apagada y responde a los audífonos.' : 'Versión web de prueba: la app de Android lee en segundo plano.'),
+  ];
+  body.replaceChildren(...groups);
+}
+
+async function removeNeural() {
+  if (!confirm('¿Borrar las voces naturales del celular?')) return;
+  await engine.deleteNeural();
+  neural = await engine.neuralStatus();
+  if (isNeural(voiceId)) await chooseVoice(null, false);
+  refreshVoiceSheet();
+  if (tab === 'settings') void renderSettings();
 }
 
 // ─────────────────────────── mini reproductor ───────────────────────────
 function updateMini() {
   const mini = $('mini');
-  const show = !!book && $('player').hidden;
+  const show = !!book && !playerOpen;
   mini.hidden = !show;
   if (!show || !book) return;
-  const coverHolder = $('miniCover');
-  if (coverHolder.dataset.id !== book.id) {
-    coverHolder.replaceChildren(coverEl(book, 'sm'));
-    coverHolder.dataset.id = book.id;
+  const holder = $('miniCover');
+  if (holder.dataset.id !== book.id) {
+    holder.replaceChildren(coverEl(book, 'sm'));
+    holder.dataset.id = book.id;
   }
   $('miniTitle').textContent = book.title;
-  $('miniSub').textContent = sectionAt(current)?.title ?? `${pctOf(book, current)}%`;
+  $('miniSub').textContent = sectionAt(current)?.title ?? `${pctOf(book, current)}% escuchado`;
   $('miniBar').style.width = `${pctOf(book, current)}%`;
   const p = $('miniPlay');
-  p.replaceChildren(iconEl(playing ? 'pause' : 'play', 22));
+  p.replaceChildren(iconEl(playing ? 'pause' : 'play', 20));
   p.ariaLabel = playing ? 'Pausar' : 'Reproducir';
 }
 $('mini').addEventListener('click', e => {
-  if ((e.target as HTMLElement).closest('#miniPlay')) return;
+  if ((e.target as HTMLElement).closest('.mini-btn')) return;
   if (book) void openBook(book.id);
 });
-$('miniPlay').addEventListener('click', () => togglePlay());
+$('miniPlay').addEventListener('click', () => { haptic(); void togglePlay(); });
+$('miniBack').addEventListener('click', () => jump(current - 1));
 
 // ─────────────────────────── reproductor ───────────────────────────
-async function openBook(id: string, fromHistory = false) {
+let playerOpen = false;
+
+function showPlayer() {
+  const p = $('player');
+  if (playerOpen) return;
+  playerOpen = true;
+  p.hidden = false;
+  document.body.classList.add('locked');
+  requestAnimationFrame(() => requestAnimationFrame(() => p.classList.add('open')));
+  updateMini();
+}
+
+function hidePlayer() {
+  const p = $('player');
+  if (!playerOpen) return;
+  playerOpen = false;
+  p.classList.remove('open', 'dragging');
+  p.style.transform = '';
+  document.body.classList.remove('locked');
+  setTimeout(() => { if (!playerOpen) p.hidden = true; }, 380);
+  updateMini();
+  void refreshBooks();
+}
+
+async function openBook(id: string, opts: { fromHistory?: boolean; show?: boolean } = {}) {
+  const show = opts.show ?? true;
   const meta = await getBook(id);
   const data = await getContent(id);
-  if (!meta || !data) { await showLibrary(); return; }
+  if (!meta || !data) { toast('No encontré ese documento.'); return; }
 
   const sameBook = book?.id === id;
   book = meta;
@@ -425,26 +726,23 @@ async function openBook(id: string, fromHistory = false) {
   $('pTitle').textContent = meta.title;
   $('cTitle').textContent = meta.title;
   if (!sameBook || !$('bigCover').firstChild) $('bigCover').replaceChildren(coverEl(meta, 'lg'));
+  const [a, b] = coverColors(meta);
+  $('pBg').style.background = `radial-gradient(120% 70% at 50% 0%, ${a}66, transparent 70%), radial-gradient(90% 60% at 100% 30%, ${b}55, transparent 70%)`;
   $<HTMLInputElement>('seek').max = String(Math.max(0, data.chunks.length - 1));
-  $('library').hidden = true;
-  $('player').hidden = false;
-  $('mini').hidden = true;
-  if (!fromHistory) history.pushState({ view: 'player', id }, '', `#libro-${id}`);
+  if (show) {
+    if (!opts.fromHistory && !playerOpen) history.pushState({ view: 'player', id }, '', `#libro-${id}`);
+    showPlayer();
+  }
   applyViewMode();
   renderReader(true);
   updatePlayer();
+  updateMini();
 }
 
 /** La voz guardada, salvo que sea neuronal y ya no esté descargada. */
 function usableVoice(): string | null {
   if (isNeural(voiceId) && !neural.installed) return null;
   return voiceId;
-}
-
-async function showLibrary() {
-  $('player').hidden = true;
-  $('library').hidden = false;
-  await renderLibrary();
 }
 
 function sectionAt(index: number): Section | null {
@@ -467,6 +765,17 @@ function pageAt(index: number): number {
     if (content.pageStarts[i] <= index) p = i + 1; else break;
   }
   return p;
+}
+
+/** Segundo (a 1×) donde empieza el fragmento i. */
+function timeAt(i: number): number {
+  if (!content || !book) return 0;
+  if (content.audio && book.duration) {
+    const a = content.audio;
+    if (i >= a.chunkFile.length) return book.duration;
+    return (fileOffsets[a.chunkFile[i]] ?? 0) + (a.chunkStart[i] ?? 0);
+  }
+  return (i >= charOffsets.length ? book.totalChars : charOffsets[i]) / CHARS_PER_SEC;
 }
 
 const WINDOW_BEFORE = 12;
@@ -499,7 +808,7 @@ function renderReader(force = false) {
     el.classList.toggle('done', i < current);
   });
   const now = reader.querySelector<HTMLElement>('.c.now');
-  if (now && viewMode === 'text') {
+  if (now && viewMode === 'text' && playerOpen) {
     const r = now.getBoundingClientRect();
     const box = reader.getBoundingClientRect();
     if (force || r.top < box.top + 30 || r.bottom > box.top + box.height * 0.62) {
@@ -517,8 +826,7 @@ $('reader').addEventListener('click', e => {
 
 function voiceLabel(): string {
   if (content?.audio) return content.audio.voice;
-  const v = usableVoice();
-  return neuralVoiceName(v) ?? 'Sistema';
+  return neuralVoiceName(usableVoice()) ?? 'Sistema';
 }
 
 function updatePlayer() {
@@ -528,48 +836,48 @@ function updatePlayer() {
   const seek = $<HTMLInputElement>('seek');
   seek.value = String(current);
   seek.style.setProperty('--p', `${pct}%`);
-  if (content.audio && book.duration) {
-    const a = content.audio;
-    const at = (fileOffsets[a.chunkFile[current]] ?? 0) + (a.chunkStart[current] ?? 0);
-    $('tElapsed').textContent = clock(at / rate);
-    $('tRemaining').textContent = '-' + clock((book.duration - at) / rate);
-  } else {
-    const cps = CHARS_PER_SEC * rate;
-    $('tElapsed').textContent = clock((charOffsets[current] ?? 0) / cps);
-    $('tRemaining').textContent = '-' + clock((book.totalChars - (charOffsets[current] ?? 0)) / cps);
-  }
-  $('tPercent').textContent = `${Math.round(pct)}%`;
+  const full = book.duration ?? book.totalChars / CHARS_PER_SEC;
+  const at = timeAt(current);
+  $('tElapsed').textContent = clock(at / rate);
+  $('tRemaining').textContent = '-' + clock((full - at) / rate);
+
+  const tops = topSections();
+  const chIdx = tops.filter(s => s.chunk <= current).length;
+  const next = tops.find(s => s.chunk > current);
+  const chLeft = ((next ? timeAt(next.chunk) : full) - at) / rate;
+  $('tChapter').textContent = tops.length
+    ? `Cap. ${Math.max(1, chIdx)} de ${tops.length} · ${chLeft < 60 ? '<1' : Math.round(chLeft / 60)} min`
+    : `${Math.round(pct)}%`;
 
   const sec = sectionAt(current);
   const page = pageAt(current);
   const where = [sec?.title, page ? `pág. ${page}` : ''].filter(Boolean).join(' · ');
-  $('pSection').textContent = where;
-  $('cSection').textContent = where;
+  $('pSection').textContent = where || `${Math.round(pct)}% escuchado`;
+  $('cSection').textContent = where || (content.audio ? content.audio.voice : '');
 
   const playBtn = $('btnPlay');
   playBtn.replaceChildren(iconEl(playing ? 'pause' : 'play', 32));
   playBtn.ariaLabel = playing ? 'Pausar' : 'Reproducir';
   playBtn.classList.toggle('buffering', playing && buffering);
+  $('player').classList.toggle('is-playing', playing);
 
   $('rateLabel').textContent = `${+rate.toFixed(2)}×`;
   $('voiceLabel').textContent = voiceLabel();
-  $('sleepLabel').textContent = sleepLabel;
+  $('sleepLabel').textContent = sleepLabel || 'Dormir';
   $('btnSleep').classList.toggle('on', !!sleepLabel);
-  $('btnSleep').classList.toggle('icon-only', !sleepLabel);
-
-  const tops = topSections();
   $<HTMLButtonElement>('btnPrevChapter').disabled = !tops.length;
-  $<HTMLButtonElement>('btnNextChapter').disabled = !tops.some(s => s.chunk > current);
+  $<HTMLButtonElement>('btnNextChapter').disabled = !next;
 }
 
 function applyViewMode() {
   const cover = viewMode === 'cover';
   $('coverMode').hidden = !cover;
   $('reader').hidden = cover;
-  $('player').classList.toggle('cover-on', cover);
-  document.querySelectorAll<HTMLElement>('.seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === viewMode));
+  $('player').classList.toggle('mode-cover', cover);
+  $('player').classList.toggle('mode-text', !cover);
+  document.querySelectorAll<HTMLElement>('.seg button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === viewMode));
 }
-document.querySelectorAll<HTMLElement>('.seg button').forEach(b => b.addEventListener('click', () => {
+document.querySelectorAll<HTMLElement>('.seg button[data-mode]').forEach(b => b.addEventListener('click', () => {
   viewMode = b.dataset.mode as 'text' | 'cover';
   void setSetting('viewMode', viewMode);
   applyViewMode();
@@ -580,7 +888,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function savePosition() {
   if (!book) return;
   book.position = current;
-  book.finished = current >= book.totalChunks - 1 && !playing;
+  if (current >= book.totalChunks - 1 && !playing) book.finished = true;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { if (book) void saveBook(book); }, 400);
 }
@@ -600,8 +908,8 @@ async function togglePlay() {
   try {
     if (playing) await engine.pause();
     else {
-      if (book.finished && current >= book.totalChunks - 1) await jump(0);
-      if (isNeural(voiceId) && !neural.installed) toast('La voz natural no está descargada; uso la del sistema.');
+      if (book.finished && current >= book.totalChunks - 1) { book.finished = false; await jump(0); }
+      if (!content?.audio && isNeural(voiceId) && !neural.installed) toast('La voz natural no está descargada; uso la del sistema.');
       await engine.play();
     }
   } catch (err) {
@@ -624,7 +932,7 @@ function jumpChapter(dir: -1 | 1) {
   }
 }
 
-$('btnPlay').addEventListener('click', togglePlay);
+$('btnPlay').addEventListener('click', () => { haptic(); void togglePlay(); });
 $('btnBackSentence').addEventListener('click', () => jump(current - 1));
 $('btnFwdSentence').addEventListener('click', () => jump(current + 1));
 $('btnPrevChapter').addEventListener('click', () => jumpChapter(-1));
@@ -634,12 +942,47 @@ seekEl.addEventListener('input', () => {
   const i = Number(seekEl.value);
   const total = content?.chunks.length ?? 1;
   seekEl.style.setProperty('--p', `${(i / Math.max(1, total - 1)) * 100}%`);
+  $('tElapsed').textContent = clock(timeAt(i) / rate);
   const sec = sectionAt(i);
-  $('tPercent').textContent = `${Math.round((i / Math.max(1, total - 1)) * 100)}%`;
-  if (sec) $('pSection').textContent = sec.title;
+  if (sec) { $('pSection').textContent = sec.title; $('cSection').textContent = sec.title; }
 });
 seekEl.addEventListener('change', () => jump(Number(seekEl.value)));
 $('btnBack').addEventListener('click', () => history.back());
+
+// Deslizar hacia abajo para cerrar el reproductor.
+(() => {
+  const p = $('player');
+  let startY = 0;
+  let dy = 0;
+  let active = false;
+  const startOn = (el: HTMLElement) => {
+    el.addEventListener('pointerdown', e => {
+      if ((e.target as HTMLElement).closest('button, input')) return;
+      active = true;
+      startY = e.clientY;
+      dy = 0;
+    });
+  };
+  startOn($('pHead'));
+  startOn($('coverMode'));
+  window.addEventListener('pointermove', e => {
+    if (!active) return;
+    dy = Math.max(0, e.clientY - startY);
+    if (dy > 6) {
+      p.classList.add('dragging');
+      p.style.transform = `translateY(${dy}px)`;
+    }
+  });
+  const end = () => {
+    if (!active) return;
+    active = false;
+    p.classList.remove('dragging');
+    p.style.transform = '';
+    if (dy > 110) history.back();
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+})();
 
 // ─────────────────────────── hojas ───────────────────────────
 let sheetOpen = false;
@@ -650,8 +993,10 @@ function openSheet(...children: Node[]) {
   $('sheetBody').replaceChildren(...children);
   $('sheet').hidden = false;
   $('scrim').hidden = false;
+  $('sheet').scrollTop = 0;
   if (!sheetOpen) history.pushState({ ...(history.state || {}), sheet: true }, '');
   sheetOpen = true;
+  sheetKind = '';
 }
 function closeSheet(fromHistory = false) {
   if (!sheetOpen) return;
@@ -669,13 +1014,15 @@ $('scrim').addEventListener('click', () => closeSheet());
 window.addEventListener('popstate', async e => {
   if (ignoreNextPop) { ignoreNextPop = false; return; }
   if (sheetOpen) { closeSheet(true); return; }
-  const st = e.state as { view?: string; id?: string } | null;
+  const st = e.state as { view?: string; id?: string; tab?: Tab } | null;
   if (st?.view === 'player' && st.id) {
-    if (book?.id === st.id && !$('player').hidden) return;
-    await openBook(st.id, true);
-  } else {
-    await showLibrary();
+    if (book?.id === st.id && playerOpen) return;
+    await openBook(st.id, { fromHistory: true });
+    return;
   }
+  if (playerOpen) hidePlayer();
+  const t = st?.tab ?? 'home';
+  if (t !== tab) setTab(t, false);
 });
 
 // Capítulos y páginas
@@ -685,26 +1032,31 @@ $('btnChapters').addEventListener('click', () => {
 
   if (content.pageStarts.length) {
     const input = h('input', { type: 'number', min: '1', max: String(book.pageCount), placeholder: `Ir a la página (1–${book.pageCount})`, inputMode: 'numeric' });
-    const go = btn('btn accent', ['Ir'], () => {
+    const go = btn('btn primary', ['Ir'], () => {
       const p = Number(input.value);
       if (p >= 1 && p <= book!.pageCount) { closeSheet(); void jump(content!.pageStarts[p - 1]); }
       else toast(`Escribe una página entre 1 y ${book!.pageCount}`);
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
-    nodes.push(h('div', { class: 'row' }, input, go));
+    nodes.push(h('div', { class: 'row', style: 'margin-top:.6rem' } as never, input, go));
   }
 
   if (content.sections.length) {
     const cur = sectionAt(current);
     const list = h('ul', { class: 'list' });
-    for (const s of content.sections) {
-      const meta = content.pageStarts.length ? `pág. ${pageAt(s.chunk)}` : `${Math.round((s.chunk / content.chunks.length) * 100)}%`;
-      const b = btn(`item level-${s.level}${s === cur ? ' active' : ''}`, [
+    let n = 0;
+    content.sections.forEach((s, idx) => {
+      const nextStart = content!.sections[idx + 1]?.chunk ?? content!.chunks.length;
+      const mins = Math.max(1, Math.round((timeAt(nextStart) - timeAt(s.chunk)) / rate / 60));
+      const meta = content!.pageStarts.length ? `pág. ${pageAt(s.chunk)}` : `${mins} min`;
+      const played = nextStart <= current;
+      const b = btn(`item level-${s.level}${s === cur ? ' active' : ''}${played ? ' played' : ''}`, [
+        s.level === 0 ? h('span', { class: 'ch-num', textContent: String(++n) }) : null,
         h('span', { class: 'grow', textContent: s.title }),
-        h('span', { class: 'meta', textContent: meta }),
+        played ? iconEl('check', 18) : h('span', { class: 'meta', textContent: meta }),
       ], () => { closeSheet(); void jump(s.chunk); });
       list.append(h('li', {}, b));
-    }
+    });
     nodes.push(list);
     setTimeout(() => list.querySelector('.active')?.scrollIntoView({ block: 'center' }), 60);
   } else {
@@ -714,19 +1066,47 @@ $('btnChapters').addEventListener('click', () => {
 });
 
 // Velocidad
-$('btnRate').addEventListener('click', () => {
-  const rates = [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.75, 2];
+function openRateSheet() {
+  const big = h('p', { class: 'rate-big' });
   const grid = h('div', { class: 'opt-grid' });
-  for (const r of rates) {
-    grid.append(btn(`opt${r === rate ? ' on' : ''}`, [`${r}×`], async () => {
-      rate = r;
-      await setSetting('rate', r);
-      await engine.setRate(r);
-      closeSheet();
-      updatePlayer();
-    }));
-  }
-  openSheet(h('h3', { textContent: 'Velocidad' }), h('p', { class: 'hint', textContent: 'La voz natural mantiene el tono al acelerar.' }), grid);
+  const presets = [0.8, 1, 1.15, 1.25, 1.5, 2];
+  const set = async (r: number) => {
+    rate = Math.round(Math.max(0.5, Math.min(2.5, r)) * 100) / 100;
+    await setSetting('rate', rate);
+    await engine.setRate(rate);
+    paint();
+    updatePlayer();
+    if (tab === 'settings') void renderSettings();
+  };
+  const paint = () => {
+    big.textContent = `${+rate.toFixed(2)}×`;
+    grid.replaceChildren(...presets.map(r => btn(`opt${Math.abs(r - rate) < 0.001 ? ' on' : ''}`, [`${r}×`], () => void set(r))));
+  };
+  paint();
+  openSheet(
+    h('h3', { textContent: 'Velocidad' }),
+    big,
+    h('div', { class: 'rate-row' },
+      btn('icon-btn', ['−'], () => void set(rate - 0.05), 'Más lento'),
+      h('p', { class: 'hint grow', style: 'text-align:center;margin:0' } as never, 'La voz natural y la grabada mantienen el tono al acelerar.'),
+      btn('icon-btn', ['+'], () => void set(rate + 0.05), 'Más rápido'),
+    ),
+    grid,
+  );
+}
+$('btnRate').addEventListener('click', openRateSheet);
+
+// Letra
+$('btnFont').addEventListener('click', () => {
+  const build = (): Node[] => [
+    h('h3', { textContent: 'Letra y tema' }),
+    h('h4', { textContent: 'Tamaño y tipo de letra' }),
+    h('div', { class: 'setting-block', style: 'padding:0' } as never, ...textControls(() => { renderReader(true); })),
+    h('h4', { textContent: 'Tema' }),
+    themePicker(() => { $('sheetBody').replaceChildren(...build()); }),
+  ];
+  openSheet(...build());
+  if (viewMode === 'cover') { viewMode = 'text'; applyViewMode(); renderReader(true); }
 });
 
 // Voces
@@ -737,11 +1117,13 @@ async function chooseVoice(id: string | null, announce = true) {
   await setSetting('voiceId', id);
   await engine.setVoice(usableVoice());
   updatePlayer();
-  if (announce) toast(`Voz: ${voiceLabel()}`);
+  if (announce) toast(`Voz: ${neuralVoiceName(usableVoice()) ?? 'del sistema'}`);
+  if (tab === 'settings') void renderSettings();
 }
 
 const AVATAR_F = 'linear-gradient(135deg,#ff8a7a,#c2408f)';
 const AVATAR_M = 'linear-gradient(135deg,#5aa9f7,#3a3fa8)';
+const AVATAR_S = 'linear-gradient(135deg,#8a8696,#55525f)';
 
 function voiceRow(id: string, name: string, sub: string, initial: string, bg: string, previewText: string) {
   const active = usableVoice() === id || (!usableVoice() && id === '__system_default__');
@@ -772,20 +1154,16 @@ function buildVoiceSheet(): Node[] {
     if (!neural.installed) {
       const mb = Math.round(neural.sizeBytes / 1048576);
       nodes.push(h('div', { class: 'dl-card' },
-        h('p', { textContent: `Supertonic 3: 10 voces neuronales que suenan humanas. Se generan dentro de tu celular, sin internet y gratis. Se descargan una sola vez (${mb} MB, mejor con wifi).` }),
-        neural.downloading ? downloadProgressEl() : btn('btn accent block', [iconEl('download', 18), 'Descargar voces naturales'], () => startDownload()),
+        h('p', { textContent: `10 voces neuronales que suenan humanas. Se generan dentro de tu celular, sin internet y gratis. Se descargan una sola vez (${mb} MB, mejor con wifi).` }),
+        neural.downloading ? downloadProgressEl() : btn('btn primary block', [iconEl('download', 18), 'Descargar voces naturales'], () => startDownload()),
       ));
     } else {
       const list = h('div', { class: 'list' });
       for (const v of NEURAL_VOICES) {
-        list.append(voiceRow(
-          neuralVoiceId(v.sid), v.name, v.gender === 'F' ? 'Mujer · natural' : 'Hombre · natural',
-          v.name[0], v.gender === 'F' ? AVATAR_F : AVATAR_M,
-          `Hola, soy ${v.name}. Así sonaría tu documento conmigo.`,
-        ));
+        list.append(voiceRow(neuralVoiceId(v.sid), v.name, v.gender === 'F' ? 'Mujer · natural' : 'Hombre · natural',
+          v.name[0], v.gender === 'F' ? AVATAR_F : AVATAR_M, `Hola, soy ${v.name}. Así sonaría tu documento conmigo.`));
       }
       nodes.push(list);
-
       nodes.push(h('h4', { textContent: 'Calidad de la voz natural' }));
       const grid = h('div', { class: 'opt-grid' });
       for (const [label, steps] of [['Rápida', 4], ['Normal', 6], ['Máxima', 10]] as const) {
@@ -802,25 +1180,19 @@ function buildVoiceSheet(): Node[] {
 
   nodes.push(h('h4', { textContent: neural.available ? 'Voces del sistema' : 'Voces' }));
   const sys = h('div', { class: 'list' });
-  sys.append(voiceRow('__system_default__', 'Automática', 'La voz en español del sistema', 'A', 'linear-gradient(135deg,#8a8696,#55525f)', 'Hola, así sueno leyendo tus documentos.'));
+  sys.append(voiceRow('__system_default__', 'Automática', 'La voz en español del sistema', 'A', AVATAR_S, 'Hola, así sueno leyendo tus documentos.'));
   for (const v of systemVoices.slice(0, 12)) {
     sys.append(voiceRow(v.id, v.name, `${v.quality >= 80 ? 'Alta calidad' : v.quality >= 60 ? 'Calidad media' : 'Básica'}${v.network ? ' · requiere internet' : ''}`,
-      v.name.replace(/^Español\s*/, '')[0] ?? 'V', 'linear-gradient(135deg,#8a8696,#55525f)', 'Hola, así sueno leyendo tus documentos.'));
+      v.name.replace(/^Español\s*/, '')[0] ?? 'V', AVATAR_S, 'Hola, así sueno leyendo tus documentos.'));
   }
   nodes.push(sys);
 
-  if (engine.openVoiceSettings) {
-    nodes.push(btn('link-btn', ['Abrir ajustes de voz de Android'], () => engine.openVoiceSettings!()));
-  }
-  if (neural.installed) {
-    nodes.push(h('br'), btn('link-btn', ['Borrar voces naturales (libera ~140 MB)'], async () => {
-      if (!confirm('¿Borrar las voces naturales del celular?')) return;
-      await engine.deleteNeural();
-      neural = await engine.neuralStatus();
-      if (isNeural(voiceId)) await chooseVoice(null, false);
-      refreshVoiceSheet();
-    }));
-  }
+  nodes.push(h('h4', { textContent: 'Tu propia voz' }), h('div', { class: 'dl-card' },
+    h('p', { textContent: 'Genera audiolibros con tu voz clonada y acento latino en Google Colab, y luego impórtalos aquí.' }),
+    btn('btn ghost block', [iconEl('wand', 18), 'Cómo hacerlo'], () => openCloneSheet()),
+  ));
+
+  if (engine.openVoiceSettings) nodes.push(btn('link-btn', ['Abrir ajustes de voz de Android'], () => engine.openVoiceSettings!()));
   return nodes;
 }
 
@@ -829,15 +1201,19 @@ function refreshVoiceSheet() {
   updatePlayer();
 }
 
+async function openVoiceSheet() {
+  systemVoices = sortVoices(await engine.voices().catch(() => []));
+  neural = await engine.neuralStatus().catch(() => neural);
+  openSheet(...buildVoiceSheet());
+  sheetKind = 'voice';
+}
+
 $('btnVoice').addEventListener('click', async () => {
   if (content?.audio) {
     toast(`Este audiolibro ya viene grabado con «${content.audio.voice}». Para otra voz, genéralo de nuevo en Colab.`, 5000);
     return;
   }
-  systemVoices = sortVoices(await engine.voices().catch(() => []));
-  neural = await engine.neuralStatus().catch(() => neural);
-  openSheet(...buildVoiceSheet());
-  sheetKind = 'voice';
+  await openVoiceSheet();
 });
 
 // Temporizador para dormir
@@ -868,7 +1244,7 @@ $('btnSleep').addEventListener('click', () => {
     if (label) toast(endOfChapter ? 'Se detendrá al terminar el capítulo' : `Se detendrá en ${minutes} min`);
   };
   for (const m of [5, 10, 15, 30, 45, 60]) grid.append(btn(`opt${sleepLabel === `${m} min` ? ' on' : ''}`, [`${m} min`], () => set(`${m} min`, m)));
-  const nodes: Node[] = [h('h3', { textContent: 'Apagar automáticamente' }), h('p', { class: 'hint', textContent: 'Para dormirte escuchando sin perder el lugar.' }), grid];
+  const nodes: Node[] = [h('h3', { textContent: 'Temporizador' }), h('p', { class: 'hint', textContent: 'Para dormirte escuchando sin perder el lugar.' }), grid];
   if (nextSectionStart(current) > 0) nodes.push(h('div', { style: 'height:.6rem' } as never), btn('btn ghost block', ['Al terminar este capítulo'], () => set('Fin cap.', 0, true)));
   if (sleepLabel) nodes.push(h('div', { style: 'height:.5rem' } as never), btn('btn danger block', ['Desactivar'], () => set('', 0)));
   openSheet(...nodes);
@@ -880,7 +1256,6 @@ $('btnSearch').addEventListener('click', () => {
   const input = h('input', { type: 'search', placeholder: 'Palabra o frase…', enterKeyHint: 'search' });
   const results = h('ul', { class: 'list' });
   const info = h('p', { class: 'hint' });
-  const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const run = () => {
     const q = norm(input.value.trim());
     results.replaceChildren();
@@ -897,14 +1272,14 @@ $('btnSearch').addEventListener('click', () => {
           h('mark', { textContent: text.slice(pos, pos + q.length) }),
           text.slice(pos + q.length, pos + q.length + 60) + '…',
         ),
-        h('span', { class: 'meta', textContent: content!.pageStarts.length ? `pág. ${pageAt(i)}` : `${Math.round((i / content!.chunks.length) * 100)}%` }),
+        h('span', { class: 'meta', textContent: content!.pageStarts.length ? `pág. ${pageAt(i)}` : clock(timeAt(i) / rate) }),
       ], () => { closeSheet(); void jump(i); });
       results.append(h('li', {}, b));
     }
   };
   let t: ReturnType<typeof setTimeout>;
   input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 250); });
-  openSheet(h('h3', { textContent: 'Buscar' }), h('div', { class: 'row' }, input), info, results);
+  openSheet(h('h3', { textContent: 'Buscar en el libro' }), h('div', { class: 'row', style: 'margin-top:.6rem' } as never, input), info, results);
   setTimeout(() => input.focus(), 120);
 });
 
@@ -912,6 +1287,7 @@ $('btnSearch').addEventListener('click', () => {
 function attachEngine() {
   engine.on(e => {
     if (e.type === 'progress') {
+      tickListening(playing);
       if (!content) return;
       current = e.index;
       renderReader();
@@ -925,18 +1301,23 @@ function attachEngine() {
       dlProgress = e.total ? e.done / e.total : 0;
       updateDownloadUI();
     } else {
+      tickListening(playing);
       playing = e.playing;
+      tickListening(playing);
       if (!playing) buffering = false;
-      if (e.reason === 'ended') toast('✓ Terminaste el documento');
-      else if (e.reason === 'sleep') { toast('🌙 Pausado por el temporizador'); sleepLabel = ''; }
+      if (e.reason === 'ended') { toast('Terminaste el libro'); if (book) { book.finished = true; void saveBook(book); } }
+      else if (e.reason === 'sleep') { toast('Pausado por el temporizador'); sleepLabel = ''; }
       else if (e.reason === 'focus') toast('Pausado: otra app está usando el audio');
       else if (e.reason === 'noisy') toast('Pausado: se desconectaron los audífonos');
       else if (e.reason === 'error' && e.message) toast(e.message, 5000);
       updatePlayer();
       updateMini();
       savePosition();
+      if (!playerOpen && tab === 'home') renderHome();
     }
   });
+  // Mientras suena, suma el tiempo aunque la frase sea larga.
+  setInterval(() => { if (playing) tickListening(true); }, 15_000);
 }
 
 // Al volver a la app, sincroniza con el servicio (pudo avanzar con la pantalla apagada).
@@ -959,8 +1340,16 @@ async function start() {
   rate = await getSetting('rate', 1);
   voiceId = await getSetting<string | null>('voiceId', null);
   quality = await getSetting('quality', 6);
-  viewMode = await getSetting<'text' | 'cover'>('viewMode', 'text');
+  viewMode = await getSetting<'text' | 'cover'>('viewMode', 'cover');
   bannerDismissed = await getSetting('bannerDismissed', false);
+  theme = await getSetting<Theme>('theme', 'system');
+  readerSize = await getSetting('readerSize', 1.2);
+  readerFont = await getSetting<'serif' | 'sans'>('readerFont', 'serif');
+  libFilter = await getSetting<Filter>('libFilter', 'all');
+  libSort = await getSetting<Sort>('libSort', 'recent');
+  libLayout = await getSetting<'grid' | 'rows'>('libLayout', 'grid');
+  applyAppearance();
+  await loadStats();
   try {
     engine = await createEngine();
   } catch (err) {
@@ -970,16 +1359,19 @@ async function start() {
   attachEngine();
   neural = await engine.neuralStatus().catch(() => neural);
   if (neural.installed) await engine.setQuality(quality);
-  $('engineInfo').textContent = engine.kind === 'native'
-    ? 'Sigue leyendo con la pantalla apagada · controles en los audífonos'
-    : 'Versión web de prueba · en el celular usa la app';
 
   const st = await engine.state();
   const routeId = location.hash.match(/^#(?:\/libro\/|libro-)(.+)$/)?.[1];
-  history.replaceState({ view: 'library' }, '', location.pathname);
-  await renderLibrary();
+  history.replaceState({ view: 'tab', tab: 'home' }, '', location.pathname);
+  books = await listBooks();
+  setTab('home', false);
   const target = routeId || (st.playing ? st.bookId : null);
   if (target) await openBook(target);
+  else {
+    // Deja listo el último libro en el mini reproductor.
+    const last = books.find(inProgress);
+    if (last) await openBook(last.id, { show: false });
+  }
 }
 
 void start();
