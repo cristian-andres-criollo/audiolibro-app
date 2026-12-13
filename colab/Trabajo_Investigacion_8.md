@@ -76,5 +76,16 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
   - Con `v3` (`from_pretrained`, 6 archivos de HF) también funcionó: `prueba.wav` de 20 s. Ambos modelos
     escriben el mismo `prueba.wav`, así que la muestra anterior se pierde al cambiar de modelo.
   - **Decisión del dueño: se queda con `v3`.** Quedó como valor por defecto de la celda 4.
-  - **Pendiente**: afinar expresividad/ritmo si hace falta; quitar la página
-    del índice y los capítulos sin título en la celda 3; probar la celda 5 con `--partes 1-2`.
+  - Celda 3 **arreglada** (commits `c3911dc` y `ee16cac`). Causa: el PDF no trae marcadores (`get_toc()` vacío),
+    así que los capítulos salen del tamaño de letra; la página «TABLA DE CONTENIDO» tiene líneas tipo
+    «Capítulo I … ........ 7» y la del «Epílogo» se tomaba como capítulo. Además el índice era corto y se
+    fusionaba con el Prólogo (por eso la parte 2 mezclaba índice + Prólogo). Las partes «sin título» eran la
+    segunda mitad de capítulos largos (más de 450 frases se parten en otro MP3).
+    Ahora `drop_index_pages()` quita las líneas con puntos guía + número de página y el título del índice;
+    `--listar` nombra todos los capítulos de una parte y pone «(continuación)» a las mitades. Con el PDF real:
+    9 partes, sin índice, «INTRODUCCIÓN DE PERSONAJES + Prólogo: Determinación» en la primera.
+    También se quitó el `0` suelto de la celda 3.
+  - Truco de diagnóstico: se puede agregar una celda temporal en Colab (no se guarda en GitHub) y bajar el `.py`
+    nuevo desde `raw.githubusercontent.com/…/<commit>/colab/audiolibro_colab.py` sin recargar el cuaderno.
+  - **Pendiente**: afinar expresividad/ritmo si hace falta; probar la celda 5 con `--partes 1-2`
+    e importar el `.zip` en la app.
