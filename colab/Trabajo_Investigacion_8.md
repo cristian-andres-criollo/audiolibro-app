@@ -73,5 +73,7 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     (commit `bdc1369`). Con eso el modelo `latam` (`t3_es_mx_latam.safetensors`) se descargó y cargó bien vía
     `list_repo_files` + `from_local`, y generó `prueba.wav` de 21 s en ~20 s en la T4.
     Avisos sin importancia: HF sin token, `LoRACompatibleLinear` y `sdp_kernel` obsoletos.
-  - **Pendiente**: que el dueño escuche la muestra y ajuste expresividad o modelo (`v3`); quitar la página
+  - Con `v3` (`from_pretrained`, 6 archivos de HF) también funcionó: `prueba.wav` de 20 s. Ambos modelos
+    escriben el mismo `prueba.wav`, así que la muestra anterior se pierde al cambiar de modelo.
+  - **Pendiente**: que el dueño compare `latam` contra `v3` y elija modelo y expresividad; quitar la página
     del índice y los capítulos sin título en la celda 3; probar la celda 5 con `--partes 1-2`.
