@@ -61,8 +61,10 @@ SALIDA = "/content/drive/MyDrive/Audiolibros"
 os.makedirs(SALIDA, exist_ok=True)
 
 print("Instalando (tarda unos minutos)…")
-r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217", "pymupdf", "num2words",
-                    "soundfile"], capture_output=True, text=True)
+# chatterbox fija torch==2.6.0; el torchvision que trae Colab es para otro torch y rompe
+# transformers con «operator torchvision::nms does not exist». 0.21.0 es el que va con torch 2.6.0.
+r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217",
+                    "torchvision==0.21.0", "pymupdf", "num2words", "soundfile"], capture_output=True, text=True)
 if r.returncode:
     print(r.stdout[-1500:], r.stderr[-1500:])
 else:
