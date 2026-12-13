@@ -91,6 +91,10 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     private int neuralSteps = 6;
     static final String NEURAL_PREFIX = "neural:";
 
+    /** Audiolibro ya grabado (voz clonada): si useFiles es true se reproducen sus MP3. */
+    private FilePlayer files;
+    private boolean useFiles = false;
+
     /** Cada vez que se reinicia la cola sube; los callbacks viejos se ignoran. */
     private int generation = 0;
     private int queuedUpTo = -1;
@@ -149,7 +153,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         createChannel();
         setupSession();
         tts = new TextToSpeech(this, this);
-        neural = new NeuralSpeaker(this, new NeuralSpeaker.Callbacks() {
+        NeuralSpeaker.Callbacks callbacks = new NeuralSpeaker.Callbacks() {
             @Override public void onStart(String tag, int index) { main.post(() -> onUtteranceStart(tag + SEP + index)); }
             @Override public void onDone(String tag, int index) { main.post(() -> onUtteranceDone(tag + SEP + index)); }
             @Override public void onBuffering(boolean b) { main.post(() -> { if (listener != null) listener.onBuffering(b); }); }
@@ -159,6 +163,14 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
                     if (listener != null) listener.onState(false, "error", message);
                 });
             }
+        };
+        neural = new NeuralSpeaker(this, callbacks);
+        // El reproductor de archivos llama en el hilo principal: sin post, para no desordenar inicio y fin.
+        files = new FilePlayer(this, new NeuralSpeaker.Callbacks() {
+            @Override public void onStart(String tag, int index) { onUtteranceStart(tag + SEP + index); }
+            @Override public void onDone(String tag, int index) { onUtteranceDone(tag + SEP + index); }
+            @Override public void onBuffering(boolean b) { }
+            @Override public void onError(String message) { callbacks.onError(message); }
         });
     }
 
@@ -213,6 +225,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
             tts.shutdown();
         }
         neural.release();
+        files.release();
         releaseFocus();
         if (wakeLock.isHeld()) wakeLock.release();
         session.setActive(false);
@@ -308,6 +321,14 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     private static final String SEP = "#";
 
     private void speakFrom(int start) {
+        if (useFiles) {
+            generation++;
+            if (ttsReady) tts.stop();
+            neural.stop();
+            files.start(start, rate, String.valueOf(generation));
+            return;
+        }
+        files.stop();
         if (useNeural) {
             generation++;
             if (ttsReady) tts.stop();
@@ -356,7 +377,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         if (q < 0 || !playing) return;
         index = q;
         savePosition();
-        if (!useNeural) enqueueAhead(false);
+        if (!useNeural && !useFiles) enqueueAhead(false);
         updateSessionAndNotification();
         if (listener != null) listener.onProgress(bookId, index);
     }
@@ -383,8 +404,13 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
 
     void setListener(@Nullable Listener l) { listener = l; }
 
-    void load(String bookId, String title, String[] chunks, int index, float rate, @Nullable String voice) {
+    void load(String bookId, String title, String[] chunks, int index, float rate, @Nullable String voice,
+              @Nullable String[] audioFiles, @Nullable int[] chunkFile, @Nullable double[] chunkStart) {
         if (playing) pauseInternal("user");
+        useFiles = audioFiles != null && chunkFile != null && chunkStart != null && audioFiles.length > 0
+                && chunkFile.length == chunks.length && chunkStart.length == chunks.length;
+        if (useFiles) files.setBook(audioFiles, chunkFile, chunkStart);
+        else files.setBook(new String[0], new int[0], new double[0]);
         this.bookId = bookId;
         this.title = title != null ? title : "";
         this.chunks = chunks;
@@ -423,6 +449,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         generation++;
         if (ttsReady) tts.stop();
         neural.stop();
+        files.stop();
         if (wakeLock.isHeld()) wakeLock.release();
         unregisterNoisy();
         if (!"focus".equals(reason) || !resumeOnFocusGain) releaseFocus();
@@ -448,10 +475,12 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     void setRate(float r) {
         rate = r;
         applyVoice();
+        if (useFiles) { files.setRate(r); return; }
         if (playing) speakFrom(index);
     }
 
     void setVoice(@Nullable String voice) {
+        if (useFiles) return; // el audiolibro grabado ya tiene su voz
         parseVoice(voice);
         applyVoice();
         if (playing) speakFrom(index);
@@ -490,7 +519,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
 
     void setNeuralSteps(int steps) {
         neuralSteps = Math.max(2, Math.min(12, steps));
-        if (playing && useNeural) speakFrom(index);
+        if (playing && useNeural && !useFiles) speakFrom(index);
     }
 
     /** Lee una frase de muestra con la voz indicada, sin mover la lectura. */

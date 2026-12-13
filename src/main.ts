@@ -1,6 +1,8 @@
 import './styles.css';
 import type { BookContent, BookMeta, Section } from './types';
 import { detectFormat, extractFile } from './extract';
+import { isAudiobookFile, openAudiobook } from './extract/audiobook';
+import { audioSources, deleteAudio, saveAudioFile } from './storage/audio';
 import { toSpeech } from './extract/chunk';
 import { deleteBook, getBook, getContent, getSetting, listBooks, requestPersistence, saveBook, setSetting } from './storage/db';
 import { createEngine } from './tts';
@@ -98,7 +100,11 @@ let sleepEndsAt = 0;
 let sleepTick: ReturnType<typeof setInterval> | null = null;
 
 const pctOf = (b: BookMeta, pos = b.position) => (b.totalChunks > 1 ? Math.round((pos / (b.totalChunks - 1)) * 100) : 0);
-const secondsLeft = (b: BookMeta, pct: number) => (b.totalChars * (1 - pct / 100)) / (CHARS_PER_SEC * rate);
+const secondsLeft = (b: BookMeta, pct: number) =>
+  ((b.duration ?? b.totalChars / CHARS_PER_SEC) * (1 - pct / 100)) / rate;
+const listenTime = (b: BookMeta) => b.duration ?? b.totalChars / CHARS_PER_SEC;
+/** Audiolibro grabado: segundo (a 1×) donde empieza cada archivo. */
+let fileOffsets: number[] = [];
 
 // ─────────────────────────── biblioteca ───────────────────────────
 const fileInput = $<HTMLInputElement>('fileInput');
@@ -227,9 +233,10 @@ fileInput.addEventListener('change', async () => {
 });
 
 async function importFile(file: File) {
+  if (isAudiobookFile(file)) return importAudiobook(file);
   const format = detectFormat(file);
   if (!format) {
-    toast('Ese tipo de archivo no lo leo todavía. Usa PDF, EPUB o TXT.');
+    toast('Ese tipo de archivo no lo leo todavía. Usa PDF, EPUB, TXT o un audiolibro .zip.');
     return;
   }
   const card = $('importCard');
@@ -269,10 +276,67 @@ async function importFile(file: File) {
   }
 }
 
+/** Audiolibro grabado con la voz clonada (paquete .zip del cuaderno de Colab). */
+async function importAudiobook(file: File) {
+  const card = $('importCard');
+  const label = $('importLabel');
+  const bar = $('importBar');
+  card.hidden = false;
+  label.textContent = `Abriendo ${file.name}…`;
+  bar.style.width = '0%';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  const id = newId();
+  try {
+    const pkg = await openAudiobook(file);
+    const m = pkg.manifest;
+    let done = 0;
+    const total = file.size || 1;
+    for (let i = 0; i < m.files.length; i++) {
+      label.textContent = `Guardando el audio · parte ${i + 1} de ${m.files.length}`;
+      await saveAudioFile(id, i, await pkg.file(i), n => {
+        done += n;
+        bar.style.width = `${Math.min(100, Math.round((done / total) * 100))}%`;
+      });
+    }
+    const chunks = m.chunks.map(c => c.text);
+    const meta: BookMeta = {
+      id, title: m.title || file.name.replace(/(\.audiolibro)?\.zip$/i, '').replace(/[_-]+/g, ' '),
+      format: 'audio', fileName: file.name,
+      totalChunks: chunks.length,
+      totalChars: chunks.reduce((n, c) => n + c.length, 0),
+      pageCount: 0,
+      addedAt: Date.now(), lastOpenedAt: Date.now(),
+      position: 0, finished: false,
+      duration: m.files.reduce((n, f) => n + f.duration, 0),
+    };
+    const valid = (m.sections ?? []).filter(s => s.chunk >= 0 && s.chunk < chunks.length);
+    const minLevel = Math.min(...valid.map(s => s.level ?? 0), 0);
+    const sections = valid.map(s => ({ title: s.title, chunk: s.chunk, level: (s.level ?? 0) - minLevel }));
+    await saveBook(meta, {
+      id, chunks, sections, pageStarts: [],
+      audio: {
+        voice: m.voice || 'Voz grabada',
+        files: m.files,
+        chunkFile: m.chunks.map(c => c.file),
+        chunkStart: m.chunks.map(c => c.start),
+      },
+    });
+    await requestPersistence();
+    card.hidden = true;
+    await renderLibrary();
+    await openBook(id);
+  } catch (err) {
+    card.hidden = true;
+    console.error(err);
+    await deleteAudio(id).catch(() => {});
+    toast(`No pude importar el audiolibro: ${(err as Error).message ?? err}`, 7000);
+  }
+}
+
 function openBookMenu(b: BookMeta) {
   openSheet(
     h('h3', { textContent: b.title }),
-    h('p', { class: 'hint', textContent: `${b.fileName} · ${b.pageCount ? `${b.pageCount} páginas · ` : ''}${humanDuration(b.totalChars / CHARS_PER_SEC)} de escucha` }),
+    h('p', { class: 'hint', textContent: `${b.fileName} · ${b.pageCount ? `${b.pageCount} páginas · ` : ''}${humanDuration(listenTime(b))} de escucha` }),
     h('ul', { class: 'list' },
       h('li', {}, btn('item', [iconEl('refresh', 20), h('span', { class: 'grow', textContent: 'Empezar desde el principio' })], async () => {
         b.position = 0;
@@ -288,6 +352,7 @@ function openBookMenu(b: BookMeta) {
         if (st.bookId === b.id) await engine.pause();
         if (book?.id === b.id) { book = null; content = null; }
         await deleteBook(b.id);
+        if (b.format === 'audio') await deleteAudio(b.id).catch(() => {});
         closeSheet();
         await renderLibrary();
       })),
@@ -331,6 +396,9 @@ async function openBook(id: string, fromHistory = false) {
   charOffsets = [];
   let acc = 0;
   for (const c of data.chunks) { charOffsets.push(acc); acc += c.length; }
+  fileOffsets = [];
+  let t = 0;
+  for (const f of data.audio?.files ?? []) { fileOffsets.push(t); t += f.duration; }
   book.lastOpenedAt = Date.now();
   await saveBook(book);
 
@@ -343,7 +411,15 @@ async function openBook(id: string, fromHistory = false) {
     current = Math.min(meta.position, data.chunks.length - 1);
     if (st.playing) await engine.pause();
     playing = false;
-    await engine.load({ bookId: id, title: meta.title, chunks: data.chunks.map(toSpeech), index: current, rate, voiceId: usableVoice() });
+    let audio;
+    if (data.audio) {
+      try {
+        audio = { sources: await audioSources(id, data.audio), chunkFile: data.audio.chunkFile, chunkStart: data.audio.chunkStart };
+      } catch (err) {
+        toast((err as Error).message, 6000);
+      }
+    }
+    await engine.load({ bookId: id, title: meta.title, chunks: data.chunks.map(toSpeech), index: current, rate, voiceId: usableVoice(), audio });
   }
 
   $('pTitle').textContent = meta.title;
@@ -440,6 +516,7 @@ $('reader').addEventListener('click', e => {
 });
 
 function voiceLabel(): string {
+  if (content?.audio) return content.audio.voice;
   const v = usableVoice();
   return neuralVoiceName(v) ?? 'Sistema';
 }
@@ -451,9 +528,16 @@ function updatePlayer() {
   const seek = $<HTMLInputElement>('seek');
   seek.value = String(current);
   seek.style.setProperty('--p', `${pct}%`);
-  const cps = CHARS_PER_SEC * rate;
-  $('tElapsed').textContent = clock((charOffsets[current] ?? 0) / cps);
-  $('tRemaining').textContent = '-' + clock((book.totalChars - (charOffsets[current] ?? 0)) / cps);
+  if (content.audio && book.duration) {
+    const a = content.audio;
+    const at = (fileOffsets[a.chunkFile[current]] ?? 0) + (a.chunkStart[current] ?? 0);
+    $('tElapsed').textContent = clock(at / rate);
+    $('tRemaining').textContent = '-' + clock((book.duration - at) / rate);
+  } else {
+    const cps = CHARS_PER_SEC * rate;
+    $('tElapsed').textContent = clock((charOffsets[current] ?? 0) / cps);
+    $('tRemaining').textContent = '-' + clock((book.totalChars - (charOffsets[current] ?? 0)) / cps);
+  }
   $('tPercent').textContent = `${Math.round(pct)}%`;
 
   const sec = sectionAt(current);
@@ -746,6 +830,10 @@ function refreshVoiceSheet() {
 }
 
 $('btnVoice').addEventListener('click', async () => {
+  if (content?.audio) {
+    toast(`Este audiolibro ya viene grabado con «${content.audio.voice}». Para otra voz, genéralo de nuevo en Colab.`, 5000);
+    return;
+  }
   systemVoices = sortVoices(await engine.voices().catch(() => []));
   neural = await engine.neuralStatus().catch(() => neural);
   openSheet(...buildVoiceSheet());

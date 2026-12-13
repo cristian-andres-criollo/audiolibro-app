@@ -16,6 +16,13 @@ export interface LoadOptions {
   index: number;
   rate: number;
   voiceId: string | null;
+  /** Audiolibro grabado: se reproducen estos archivos en vez de generar la voz. */
+  audio?: {
+    /** Web: URL del archivo. Android: ruta relativa a files/audiobooks. */
+    sources: string[];
+    chunkFile: number[];
+    chunkStart: number[];
+  };
 }
 
 export interface NeuralStatus {

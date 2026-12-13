@@ -40,5 +40,7 @@ npm run android:sync # compilar la web y copiarla al proyecto Android
 
 - [x] **Fase 1:** app Android instalable, biblioteca, progreso, lectura en segundo plano, EPUB/TXT, capítulos, búsqueda, temporizador.
 - [x] **Fase 2:** voces neuronales dentro del celular (Supertonic 3 con sherpa-onnx), sin internet, y rediseño de la interfaz.
-- [ ] **Fase 3:** voces de estudio y clonación (Qwen3-TTS / Chatterbox) generando el audiolibro en Colab o Kaggle con GPU gratuita.
+- [x] **Fase 3:** voz clonada con acento latino (Chatterbox es-mx-latam) generando el audiolibro en Google Colab con GPU gratis; la app importa el `.audiolibro.zip` y lo reproduce con resaltado de frases.
+  Cuaderno: [`colab/Audiolibro_voz_clonada.ipynb`](https://colab.research.google.com/github/cristian-andres-criollo/audiolibro-app/blob/fase-1-app-android/colab/Audiolibro_voz_clonada.ipynb).
+  Si cambias `colab/audiolibro_colab.py`, regenera el cuaderno con `python3 colab/make_notebook.py`.
 - [ ] **Fase 4:** OCR para PDF escaneados, sincronizar entre PC y celular.

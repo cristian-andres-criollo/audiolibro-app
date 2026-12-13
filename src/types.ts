@@ -1,4 +1,4 @@
-export type BookFormat = 'pdf' | 'epub' | 'txt';
+export type BookFormat = 'pdf' | 'epub' | 'txt' | 'audio';
 
 /** Capítulo o sección navegable dentro del libro. */
 export interface Section {
@@ -23,6 +23,8 @@ export interface BookMeta {
   /** Fragmento donde quedó la lectura. */
   position: number;
   finished: boolean;
+  /** Audiolibros grabados: duración real en segundos a 1×. */
+  duration?: number;
 }
 
 /** Contenido pesado del libro. */
@@ -32,6 +34,16 @@ export interface BookContent {
   sections: Section[];
   /** pageStarts[i] = primer fragmento de la página i+1 (solo PDF). */
   pageStarts: number[];
+  /** Solo en audiolibros grabados (voz clonada en Colab). */
+  audio?: AudioInfo;
+}
+
+/** Audio ya grabado: un archivo por capítulo y el segundo donde empieza cada frase. */
+export interface AudioInfo {
+  voice: string;
+  files: { name: string; duration: number }[];
+  chunkFile: number[];
+  chunkStart: number[];
 }
 
 export interface ExtractResult {

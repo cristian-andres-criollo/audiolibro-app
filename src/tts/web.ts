@@ -19,6 +19,9 @@ export class WebEngine implements Engine {
   private generation = 0;
   private sleepTimer: ReturnType<typeof setTimeout> | null = null;
   private stopAt = -1;
+  /** Audiolibro grabado: un <audio> que salta entre archivos y frases. */
+  private audio: HTMLAudioElement | null = null;
+  private audioFile = -1;
 
   async init() {
     if (!('speechSynthesis' in window)) throw new Error('Este navegador no tiene voz (Web Speech API).');
@@ -53,11 +56,86 @@ export class WebEngine implements Engine {
     this.opts = { ...opts };
     this.index = opts.index;
     this.playing = false;
+    this.audioFile = -1;
   }
 
   private stopSpeech() {
     this.generation++;
-    speechSynthesis.cancel();
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    this.audio?.pause();
+  }
+
+  private player(): HTMLAudioElement {
+    if (this.audio) return this.audio;
+    const a = new Audio();
+    a.preload = 'auto';
+    a.addEventListener('timeupdate', () => this.onAudioTime());
+    a.addEventListener('ended', () => this.onAudioEnded());
+    a.addEventListener('error', () => {
+      if (!this.playing) return;
+      this.playing = false;
+      this.emit({ type: 'state', playing: false, reason: 'error', message: 'No se pudo reproducir el audio del libro.' });
+    });
+    this.audio = a;
+    return a;
+  }
+
+  private playAudio(i: number) {
+    const o = this.opts!;
+    const au = o.audio!;
+    const a = this.player();
+    const f = au.chunkFile[i];
+    if (this.audioFile !== f) {
+      a.src = au.sources[f];
+      this.audioFile = f;
+    }
+    a.currentTime = au.chunkStart[i];
+    a.playbackRate = o.rate;
+    a.play().catch(err => {
+      if (!this.playing || (err as DOMException).name === 'AbortError') return;
+      this.playing = false;
+      this.emit({ type: 'state', playing: false, reason: 'error', message: String((err as Error).message ?? err) });
+    });
+    this.index = i;
+    this.emit({ type: 'progress', index: i });
+  }
+
+  /** Avanza el resaltado según el segundo que va sonando. */
+  private onAudioTime() {
+    const au = this.opts?.audio;
+    if (!au || !this.playing || !this.audio) return;
+    const t = this.audio.currentTime;
+    while (this.index + 1 < au.chunkFile.length && au.chunkFile[this.index + 1] === this.audioFile && t >= au.chunkStart[this.index + 1]) {
+      if (this.reachedStop(this.index)) return;
+      this.index++;
+      this.emit({ type: 'progress', index: this.index });
+    }
+  }
+
+  private onAudioEnded() {
+    const au = this.opts?.audio;
+    if (!au || !this.playing) return;
+    let next = this.index + 1;
+    while (next < au.chunkFile.length && au.chunkFile[next] === this.audioFile) next++;
+    if (this.reachedStop(next - 1)) return;
+    if (next >= au.chunkFile.length) {
+      this.playing = false;
+      this.emit({ type: 'state', playing: false, reason: 'ended' });
+      return;
+    }
+    this.playAudio(next);
+  }
+
+  /** Fin de capítulo: se detiene al terminar el fragmento i si el siguiente es el tope. */
+  private reachedStop(i: number): boolean {
+    if (this.stopAt < 0 || i + 1 < this.stopAt) return false;
+    this.stopAt = -1;
+    this.audio?.pause();
+    this.playing = false;
+    this.index = i + 1;
+    this.emit({ type: 'progress', index: this.index });
+    this.emit({ type: 'state', playing: false, reason: 'sleep' });
+    return true;
   }
 
   private speak(i: number) {
@@ -101,7 +179,8 @@ export class WebEngine implements Engine {
     this.stopSpeech();
     this.playing = true;
     this.emit({ type: 'state', playing: true, reason: 'user' });
-    this.speak(this.index);
+    if (this.opts.audio) this.playAudio(this.index);
+    else this.speak(this.index);
   }
 
   async pause() {
@@ -115,19 +194,22 @@ export class WebEngine implements Engine {
   async seek(index: number) {
     if (!this.opts) return;
     this.index = Math.max(0, Math.min(this.opts.chunks.length - 1, index));
-    if (this.playing) { this.stopSpeech(); this.speak(this.index); }
+    if (this.playing && this.opts.audio) this.playAudio(this.index);
+    else if (this.playing) { this.stopSpeech(); this.speak(this.index); }
     else this.emit({ type: 'progress', index: this.index });
   }
 
   async setRate(rate: number) {
     if (!this.opts) return;
     this.opts.rate = rate;
+    if (this.opts.audio) { if (this.audio) this.audio.playbackRate = rate; return; }
     if (this.playing) { this.stopSpeech(); this.speak(this.index); }
   }
 
   async setVoice(voiceId: string | null) {
     if (!this.opts) return;
     this.opts.voiceId = voiceId;
+    if (this.opts.audio) return;
     if (this.playing) { this.stopSpeech(); this.speak(this.index); }
   }
 

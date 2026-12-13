@@ -563,16 +563,16 @@ def sections_for(book: Book, chunks: list[Chunk]) -> list[dict]:
         if idx is None or (idx, title) in seen:
             continue
         seen.add((idx, title))
-        out.append({"title": title, "chunk": idx, "level": level})
+        out.append({"title": title, "chunk": idx, "level": max(0, level - 1)})  # 0 = capítulo principal
     out.sort(key=lambda s: s["chunk"])
     if not out or out[0]["chunk"] > 0:
-        out.insert(0, {"title": "Inicio", "chunk": 0, "level": 1})
+        out.insert(0, {"title": "Inicio", "chunk": 0, "level": 0})
     return out
 
 
 def file_groups(sections: list[dict], chunks: list[Chunk], max_chunks: int = 450) -> list[tuple[int, int]]:
     """Un MP3 por capítulo de primer nivel; une capítulos muy cortos y parte los muy largos."""
-    top = sorted({s["chunk"] for s in sections if s["level"] <= 1} | {0})
+    top = sorted({s["chunk"] for s in sections if s["level"] == 0} | {0})
     bounds = top + [len(chunks)]
     groups: list[tuple[int, int]] = []
     for a, b in zip(bounds, bounds[1:]):
@@ -695,7 +695,7 @@ def build(args) -> None:
                     "end": round(timeline[i][2], 3), "para": chunks[i].para} for i in kept],
     }
     if not manifest["sections"] or manifest["sections"][0]["chunk"] != 0:
-        manifest["sections"].insert(0, {"title": "Inicio", "chunk": 0, "level": 1})
+        manifest["sections"].insert(0, {"title": "Inicio", "chunk": 0, "level": 0})
     suffix = "" if len(selected) == len(groups) else "_partes_" + re.sub(r"[^0-9]+", "_", args.partes).strip("_")
     zpath = out_dir / f"{slug(title)}{suffix}.audiolibro.zip"
     # Sin compresión: el MP3 ya está comprimido y así la app lo lee por pedazos sin cargarlo entero.

@@ -6,6 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.IBinder;
+import android.util.Base64;
+
+import androidx.annotation.Nullable;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 
@@ -17,6 +20,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -223,10 +228,88 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         int index = call.getInt("index", 0);
         float rate = call.getFloat("rate", 1f);
         String voice = call.getString("voice");
+        // Audiolibro grabado: nombres relativos a files/audiobooks y el segundo de inicio de cada frase.
+        String[] audioFiles = null;
+        int[] chunkFile = null;
+        double[] chunkStart = null;
+        JSArray af = call.getArray("audioFiles");
+        JSArray cf = call.getArray("chunkFile");
+        JSArray cs = call.getArray("chunkStart");
+        if (af != null && cf != null && cs != null && af.length() > 0) {
+            File base = audioRoot();
+            audioFiles = new String[af.length()];
+            for (int i = 0; i < audioFiles.length; i++) audioFiles[i] = new File(base, af.optString(i, "")).getAbsolutePath();
+            chunkFile = new int[cf.length()];
+            for (int i = 0; i < chunkFile.length; i++) chunkFile[i] = cf.optInt(i, 0);
+            chunkStart = new double[cs.length()];
+            for (int i = 0; i < chunkStart.length; i++) chunkStart[i] = cs.optDouble(i, 0);
+        }
+        final String[] fAudio = audioFiles;
+        final int[] fChunkFile = chunkFile;
+        final double[] fChunkStart = chunkStart;
         withService(call, s -> {
-            s.load(bookId, title, chunks, index, rate, voice);
+            s.load(bookId, title, chunks, index, rate, voice, fAudio, fChunkFile, fChunkStart);
             call.resolve();
         });
+    }
+
+    // ───────────── audiolibros grabados ─────────────
+
+    private File audioRoot() {
+        return new File(getContext().getFilesDir(), "audiobooks");
+    }
+
+    /** Ruta segura dentro de files/audiobooks (sin "..", sin rutas absolutas). */
+    @Nullable
+    private File audioFile(@Nullable String rel) {
+        if (rel == null || rel.isEmpty() || rel.startsWith("/") || rel.contains("..")) return null;
+        return new File(audioRoot(), rel);
+    }
+
+    /** Escribe un pedazo (base64) de un archivo de audio; append=false lo empieza de cero. */
+    @PluginMethod
+    public void writeAudio(PluginCall call) {
+        File f = audioFile(call.getString("path"));
+        String data = call.getString("data");
+        boolean append = Boolean.TRUE.equals(call.getBoolean("append", false));
+        if (f == null || data == null) {
+            call.reject("Ruta o datos inválidos");
+            return;
+        }
+        getBridge().execute(() -> {
+            try {
+                File dir = f.getParentFile();
+                if (dir != null && !dir.exists() && !dir.mkdirs()) throw new java.io.IOException("No se pudo crear " + dir);
+                byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+                try (FileOutputStream out = new FileOutputStream(f, append)) {
+                    out.write(bytes);
+                }
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("No se pudo guardar el audio: " + e.getMessage());
+            }
+        });
+    }
+
+    /** Borra la carpeta de audio de un libro. */
+    @PluginMethod
+    public void deleteAudio(PluginCall call) {
+        File dir = audioFile(call.getString("bookId"));
+        if (dir == null) {
+            call.reject("Libro inválido");
+            return;
+        }
+        getBridge().execute(() -> {
+            deleteTree(dir);
+            call.resolve();
+        });
+    }
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
     }
 
     @PluginMethod

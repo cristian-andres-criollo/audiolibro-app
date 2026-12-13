@@ -1,7 +1,7 @@
 import type { BookContent, BookMeta } from '../types';
 
 const DB_NAME = 'audiolibro';
-const VERSION = 1;
+const VERSION = 2;
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function open(): Promise<IDBDatabase> {
@@ -13,6 +13,8 @@ function open(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('content')) db.createObjectStore('content', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings');
+        // v2: audio de los audiolibros grabados (solo en la versión web; en Android va a archivos).
+        if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio');
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -81,4 +83,17 @@ export async function setSetting<T>(key: string, value: T): Promise<void> {
 /** Pide al sistema que no borre los datos cuando falte espacio. */
 export async function requestPersistence(): Promise<void> {
   try { await navigator.storage?.persist?.(); } catch { /* opcional */ }
+}
+
+export async function putAudio(key: string, blob: Blob): Promise<void> {
+  await wrap((await store('audio', 'readwrite')).put(blob, key));
+}
+
+export async function getAudio(key: string): Promise<Blob | undefined> {
+  return wrap((await store('audio')).get(key) as IDBRequest<Blob | undefined>);
+}
+
+/** Borra todo el audio guardado de un libro (claves "<id>/…"). */
+export async function deleteAudioOf(bookId: string): Promise<void> {
+  await wrap((await store('audio', 'readwrite')).delete(IDBKeyRange.bound(`${bookId}/`, `${bookId}/\uffff`)));
 }

@@ -11,7 +11,12 @@ interface NativeVoice {
 
 interface ReaderPlugin {
   getVoices(): Promise<{ voices: NativeVoice[] }>;
-  load(o: { bookId: string; title: string; chunks: string[]; index: number; rate: number; voice: string | null }): Promise<void>;
+  load(o: {
+    bookId: string; title: string; chunks: string[]; index: number; rate: number; voice: string | null;
+    audioFiles?: string[]; chunkFile?: number[]; chunkStart?: number[];
+  }): Promise<void>;
+  writeAudio(o: { path: string; data: string; append: boolean }): Promise<void>;
+  deleteAudio(o: { bookId: string }): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seek(o: { index: number }): Promise<void>;
@@ -36,6 +41,12 @@ interface ReaderPlugin {
 }
 
 const Reader = registerPlugin<ReaderPlugin>('Reader');
+
+/** Archivos de audio de los audiolibros grabados, guardados por el plugin en files/audiobooks. */
+export const nativeAudio = {
+  write: (path: string, data: string, append: boolean) => Reader.writeAudio({ path, data, append }),
+  remove: (bookId: string) => Reader.deleteAudio({ bookId }),
+};
 
 /** Motor nativo: un servicio de Android que sigue leyendo con la pantalla apagada. */
 export class NativeEngine implements Engine {
@@ -69,7 +80,10 @@ export class NativeEngine implements Engine {
   }
 
   load(o: LoadOptions) {
-    return Reader.load({ bookId: o.bookId, title: o.title, chunks: o.chunks, index: o.index, rate: o.rate, voice: o.voiceId });
+    return Reader.load({
+      bookId: o.bookId, title: o.title, chunks: o.chunks, index: o.index, rate: o.rate, voice: o.voiceId,
+      audioFiles: o.audio?.sources, chunkFile: o.audio?.chunkFile, chunkStart: o.audio?.chunkStart,
+    });
   }
 
   async play() {
