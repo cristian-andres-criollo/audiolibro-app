@@ -1,12 +1,43 @@
-# Audiolibro · PDF Reader
+# Audiolibro
 
-Convierte un PDF en audiolibro directamente en el navegador (PDF.js + Web Speech API).
+App personal para escuchar documentos (PDF, EPUB, TXT) en voz alta, con la
+pantalla apagada y con controles en los audífonos y en la pantalla de bloqueo.
 
-## Estado
-- `index.html`: versión BETTA web (una sola página).
+## Instalar en el celular (Android)
 
-## Próximos pasos
-1. Convertir en PWA (manifest + service worker) para instalar en el celular.
-2. Voces realistas (TTS neural en la nube o voces nativas del sistema).
-3. Reproducción en segundo plano y con pantalla apagada (app nativa con Capacitor).
-4. Guardar progreso por libro.
+1. En el celular, entra a GitHub → este repositorio → **Releases**.
+2. Abre la versión `apk-…` más reciente y descarga **Audiolibro.apk**.
+3. Ábrelo y acepta "instalar apps de origen desconocido" la primera vez.
+
+Cada vez que se sube un cambio, GitHub Actions compila un APK nuevo. Se
+instala encima del anterior sin borrar la biblioteca (siempre se firma con la
+misma llave de pruebas, `android/app/audiolibro-debug.keystore`).
+
+## Cómo está hecha
+
+| Parte | Tecnología |
+| --- | --- |
+| Interfaz | Vite + TypeScript, sin framework (`src/`) |
+| App Android | Capacitor 8 (`android/`) |
+| Lectura de PDF | PDF.js: quita encabezados y pies que se repiten, números de página y guiones de corte; usa el índice del PDF como capítulos |
+| Lectura de EPUB | JSZip + DOMParser, con el índice (nav/NCX) del libro |
+| Biblioteca y progreso | IndexedDB en el celular |
+| Voz en Android | Plugin nativo propio (`ReaderPlugin` + `ReaderService`): servicio en primer plano con el motor de voz de Android, MediaSession, notificación, pausa al desconectar audífonos o al entrar una llamada |
+| Voz en el navegador | Web Speech API (solo para probar en el PC) |
+
+## Desarrollo
+
+```bash
+npm install
+npm run dev          # probar en el navegador
+npm run android:sync # compilar la web y copiarla al proyecto Android
+```
+
+`legacy-betta.html` es la primera versión (una sola página), guardada como referencia.
+
+## Hoja de ruta
+
+- [x] **Fase 1:** app Android instalable, biblioteca, progreso, lectura en segundo plano, EPUB/TXT, capítulos, búsqueda, temporizador.
+- [ ] **Fase 2:** voces neurales dentro del celular (sherpa-onnx con Kokoro/Piper), sin internet.
+- [ ] **Fase 3:** voces de estudio y clonación (Qwen3-TTS / Chatterbox) generando el audiolibro en Colab o Kaggle con GPU gratuita.
+- [ ] **Fase 4:** OCR para PDF escaneados, sincronizar entre PC y celular.

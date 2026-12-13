@@ -1,0 +1,46 @@
+export type BookFormat = 'pdf' | 'epub' | 'txt';
+
+/** Capítulo o sección navegable dentro del libro. */
+export interface Section {
+  title: string;
+  /** Índice del primer fragmento de la sección. */
+  chunk: number;
+  /** Nivel de anidación (0 = capítulo principal). */
+  level: number;
+}
+
+/** Datos ligeros del libro (lo que se lista en la biblioteca). */
+export interface BookMeta {
+  id: string;
+  title: string;
+  format: BookFormat;
+  fileName: string;
+  totalChunks: number;
+  totalChars: number;
+  pageCount: number;
+  addedAt: number;
+  lastOpenedAt: number;
+  /** Fragmento donde quedó la lectura. */
+  position: number;
+  finished: boolean;
+}
+
+/** Contenido pesado del libro. */
+export interface BookContent {
+  id: string;
+  chunks: string[];
+  sections: Section[];
+  /** pageStarts[i] = primer fragmento de la página i+1 (solo PDF). */
+  pageStarts: number[];
+}
+
+export interface ExtractResult {
+  title: string;
+  chunks: string[];
+  sections: Section[];
+  pageStarts: number[];
+  pageCount: number;
+  warnings: string[];
+}
+
+export type ProgressFn = (done: number, total: number, label: string) => void;

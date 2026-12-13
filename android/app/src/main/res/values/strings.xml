@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Audiolibro</string>
+    <string name="title_activity_main">Audiolibro</string>
+    <string name="package_name">com.criollo.audiolibro</string>
+    <string name="custom_url_scheme">com.criollo.audiolibro</string>
+</resources>

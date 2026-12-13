@@ -1,0 +1,72 @@
+name: APK Android
+
+on:
+  push:
+    branches: [main, 'fase-*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Revisar tipos
+        run: npm run typecheck
+
+      - name: Compilar la web
+        run: npm run build
+
+      - name: Copiar la web al proyecto Android
+        run: npx cap sync android
+
+      - name: Compilar el APK
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Renombrar
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Audiolibro.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Audiolibro-apk
+          path: Audiolibro.apk
+
+      - name: Publicar en Releases (descarga desde el celular)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" Audiolibro.apk \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Audiolibro · ${GITHUB_REF_NAME} · compilación ${{ github.run_number }}" \
+            --notes "APK de la rama \`${GITHUB_REF_NAME}\` (commit ${GITHUB_SHA::7}). Descárgalo desde el celular e instálalo; las versiones nuevas se instalan encima sin borrar la biblioteca."

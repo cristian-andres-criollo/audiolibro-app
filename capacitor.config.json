@@ -1,0 +1,8 @@
+{
+  "appId": "com.criollo.audiolibro",
+  "appName": "Audiolibro",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}

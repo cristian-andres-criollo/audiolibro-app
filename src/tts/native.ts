@@ -1,0 +1,99 @@
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import type { Engine, EngineEvent, LoadOptions, VoiceInfo } from './engine';
+
+interface NativeVoice {
+  name: string;
+  lang: string;
+  quality: number; // android.speech.tts.Voice.QUALITY_* (100–500)
+  network: boolean;
+  installed: boolean;
+}
+
+interface ReaderPlugin {
+  getVoices(): Promise<{ voices: NativeVoice[] }>;
+  load(o: { bookId: string; title: string; chunks: string[]; index: number; rate: number; voice: string | null }): Promise<void>;
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  seek(o: { index: number }): Promise<void>;
+  setRate(o: { rate: number }): Promise<void>;
+  setVoice(o: { voice: string | null }): Promise<void>;
+  setSleepTimer(o: { minutes: number }): Promise<void>;
+  setStopAt(o: { index: number }): Promise<void>;
+  getState(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
+  openTtsSettings(): Promise<void>;
+  checkPermissions(): Promise<{ notifications: string }>;
+  requestPermissions(): Promise<{ notifications: string }>;
+  addListener(event: 'progress', cb: (d: { bookId: string; index: number }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'state', cb: (d: { playing: boolean; reason?: string; message?: string }) => void): Promise<PluginListenerHandle>;
+}
+
+const Reader = registerPlugin<ReaderPlugin>('Reader');
+
+/** Motor nativo: un servicio de Android que sigue leyendo con la pantalla apagada. */
+export class NativeEngine implements Engine {
+  readonly kind = 'native' as const;
+  private listeners: ((e: EngineEvent) => void)[] = [];
+  private askedPermission = false;
+
+  async init() {
+    await Reader.addListener('progress', d => this.emit({ type: 'progress', index: d.index }));
+    await Reader.addListener('state', d =>
+      this.emit({ type: 'state', playing: d.playing, reason: d.reason as never, message: d.message }),
+    );
+  }
+
+  on(l: (e: EngineEvent) => void) { this.listeners.push(l); }
+  private emit(e: EngineEvent) { this.listeners.forEach(l => l(e)); }
+
+  async voices(): Promise<VoiceInfo[]> {
+    const { voices } = await Reader.getVoices();
+    return voices.map(v => ({
+      id: v.name,
+      name: prettyName(v),
+      lang: v.lang,
+      // QUALITY_VERY_HIGH = 500 … QUALITY_VERY_LOW = 100
+      quality: Math.round(v.quality / 5) - (v.installed ? 0 : 30),
+      network: v.network,
+      installed: v.installed,
+    }));
+  }
+
+  load(o: LoadOptions) {
+    return Reader.load({ bookId: o.bookId, title: o.title, chunks: o.chunks, index: o.index, rate: o.rate, voice: o.voiceId });
+  }
+
+  async play() {
+    if (!this.askedPermission) {
+      // Android 13+: sin este permiso no se ven los controles en la notificación.
+      this.askedPermission = true;
+      try {
+        const p = await Reader.checkPermissions();
+        if (p.notifications !== 'granted') await Reader.requestPermissions();
+      } catch { /* no es obligatorio para leer */ }
+    }
+    return Reader.play();
+  }
+  pause() { return Reader.pause(); }
+  seek(index: number) { return Reader.seek({ index }); }
+  setRate(rate: number) { return Reader.setRate({ rate }); }
+  setVoice(voice: string | null) { return Reader.setVoice({ voice }); }
+  setSleepTimer(minutes: number) { return Reader.setSleepTimer({ minutes }); }
+  setStopAt(index: number) { return Reader.setStopAt({ index }); }
+  state() { return Reader.getState(); }
+  openVoiceSettings() { return Reader.openTtsSettings(); }
+}
+
+const REGION: Record<string, string> = {
+  ES: 'España', MX: 'México', US: 'EE. UU.', CO: 'Colombia', AR: 'Argentina', CL: 'Chile', PE: 'Perú', VE: 'Venezuela',
+};
+
+/** "es-us-x-esd-network" → "Español EE. UU. · esd · en línea" */
+function prettyName(v: NativeVoice): string {
+  const [, region] = v.lang.split('-');
+  const tag = v.name.match(/-x-([a-z]+)/i)?.[1] ?? '';
+  const parts = [`Español ${REGION[region?.toUpperCase()] ?? region ?? ''}`.trim()];
+  if (tag) parts.push(tag.toUpperCase());
+  if (v.network) parts.push('en línea');
+  if (!v.installed) parts.push('no descargada');
+  return v.lang.toLowerCase().startsWith('es') ? parts.join(' · ') : v.name;
+}

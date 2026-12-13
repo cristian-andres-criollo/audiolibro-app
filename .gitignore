@@ -3,3 +3,4 @@ dist/
 *.pdf
 .env
 .DS_Store
+android/app/src/main/assets/public/
