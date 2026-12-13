@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Arma Audiolibro_voz_clonada.ipynb con el código de audiolibro_colab.py adentro.
+
+Ejecuta `python3 colab/make_notebook.py` después de cambiar audiolibro_colab.py.
+"""
+import json
+from pathlib import Path
+
+here = Path(__file__).parent
+code = (here / "audiolibro_colab.py").read_text()
+
+
+def md(text):
+    return {"cell_type": "markdown", "metadata": {}, "source": text.strip("\n").splitlines(True)}
+
+
+def py(text, title=None, hidden=False):
+    meta = {}
+    if title:
+        meta["cellView"] = "form"
+    if hidden:
+        meta["jupyter"] = {"source_hidden": True}
+    return {"cell_type": "code", "metadata": meta, "execution_count": None, "outputs": [],
+            "source": text.strip("\n").splitlines(True)}
+
+
+cells = [
+    md("""
+# 🎧 Audiolibro con tu voz
+
+Este cuaderno convierte un libro (PDF, EPUB o TXT) en un audiolibro **leído con la voz que tú elijas**:
+la tuya o la de un narrador que te guste, con **acento latino**. Usa el modelo libre *Chatterbox* con su versión
+para español de Latinoamérica, en la GPU gratis de Google.
+
+**Cómo se usa** (toca ▶ en cada paso, en orden):
+
+1. **Preparar**: instala todo (unos 5 minutos la primera vez).
+2. **Tu voz**: sube una muestra de 10 a 20 segundos. Sirve una **nota de voz de WhatsApp** leyendo algo con calma,
+   sin música ni ruido de fondo.
+3. **El libro**: sube el PDF, EPUB o TXT.
+4. **Probar**: escucha una muestra de 20 segundos y ajusta si hace falta.
+5. **Generar**: crea el audiolibro y lo guarda en tu Google Drive, en la carpeta **Audiolibros**.
+
+Luego, en el celular: abre Drive, descarga el archivo `…audiolibro.zip`, y en la app Audiolibro toca **+** y escógelo.
+
+> Antes de empezar: menú **Entorno de ejecución → Cambiar tipo de entorno de ejecución → GPU T4**.
+>
+> Si Colab se desconecta, vuelve a ejecutar los pasos: lo ya generado queda guardado en Drive y sigue donde iba.
+"""),
+    md("## 1. Preparar"),
+    py("""
+#@title ▶ Preparar (GPU, Drive e instalación)
+import subprocess, sys, os
+gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                     capture_output=True, text=True).stdout.strip()
+print("GPU:", gpu or "❌ NO HAY GPU — cámbiala en Entorno de ejecución → Cambiar tipo → GPU T4")
+
+from google.colab import drive
+drive.mount("/content/drive")
+SALIDA = "/content/drive/MyDrive/Audiolibros"
+os.makedirs(SALIDA, exist_ok=True)
+
+print("Instalando (tarda unos minutos)…")
+r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217", "pymupdf", "num2words",
+                    "soundfile"], capture_output=True, text=True)
+if r.returncode:
+    print(r.stdout[-1500:], r.stderr[-1500:])
+else:
+    print("✅ Listo. Sigue con el paso 2.")
+
+def correr(args):
+    # Ejecuta el generador en un proceso aparte y muestra su avance en vivo.
+    p = subprocess.Popen([sys.executable, "-u", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    while chunk := p.stdout.read1(4096):
+        sys.stdout.write(chunk.decode(errors="replace"))
+        sys.stdout.flush()
+    if p.wait():
+        print(f"\\n❌ Se detuvo (código {p.returncode}). Revisa el mensaje de arriba.")
+    return p.returncode
+""", title=True),
+    py("%%writefile /content/audiolibro_colab.py\n" + code, hidden=True),
+    md("## 2. Tu voz"),
+    py("""
+#@title ▶ Subir la muestra de voz
+#@markdown Una grabación de **10 a 20 s** hablando con calma (wav, mp3, m4a u .ogg/.opus de WhatsApp).
+#@markdown Si ya la tienes en Drive, escribe aquí su ruta (por ejemplo `Audiolibros/mi_voz.ogg`) y no te pedirá subirla.
+voz_en_drive = ""  #@param {type:"string"}
+nombre_voz = "Mi voz"  #@param {type:"string"}
+from google.colab import files
+if voz_en_drive.strip():
+    VOZ = "/content/drive/MyDrive/" + voz_en_drive.strip().lstrip("/")
+else:
+    subida = files.upload()
+    nombre = next(iter(subida))
+    VOZ = "/content/voz_" + nombre.replace(" ", "_")
+    os.replace(nombre, VOZ)
+print("Muestra:", VOZ)
+from IPython.display import Audio, display
+display(Audio(filename=VOZ))
+""", title=True),
+    md("## 3. El libro"),
+    py("""
+#@title ▶ Subir el libro
+#@markdown PDF, EPUB o TXT. Si ya está en Drive, escribe su ruta (por ejemplo `Libros/novela.epub`).
+libro_en_drive = ""  #@param {type:"string"}
+titulo = ""  #@param {type:"string"}
+#@markdown *(deja el título vacío para usar el del libro)*
+if libro_en_drive.strip():
+    LIBRO = "/content/drive/MyDrive/" + libro_en_drive.strip().lstrip("/")
+else:
+    subida = files.upload()
+    nombre = next(iter(subida))
+    LIBRO = "/content/libro_" + nombre.replace(" ", "_")
+    os.replace(nombre, LIBRO)
+BASE = ["/content/audiolibro_colab.py", "--libro", LIBRO, "--voz", VOZ, "--salida", SALIDA,
+        "--nombre-voz", nombre_voz] + (["--titulo", titulo] if titulo.strip() else [])
+correr(BASE + ["--listar"])
+""", title=True),
+    md("## 4. Probar la voz"),
+    py("""
+#@title ▶ Escuchar una muestra
+#@markdown **Modelo**: `latam` es el entrenado para español de Latinoamérica; `v3` es el multilingüe (el acento lo toma de tu muestra).
+modelo = "latam"  #@param ["latam", "v3"]
+#@markdown **Expresividad**: más alto = más emoción y algo más rápido. Para narrar, 0.4 a 0.6.
+expresividad = 0.5  #@param {type:"slider", min:0.25, max:1.0, step:0.05}
+#@markdown **Fidelidad al ritmo**: más bajo = habla más pausada y natural; si suena apurado, bájalo a 0.3.
+ritmo = 0.5  #@param {type:"slider", min:0.0, max:1.0, step:0.05}
+#@markdown **Variación**: más alto = menos monótono, pero puede equivocarse más.
+variacion = 0.8  #@param {type:"slider", min:0.4, max:1.2, step:0.05}
+texto_de_prueba = ""  #@param {type:"string"}
+#@markdown *(vacío = lee el comienzo del libro)*
+AJUSTES = ["--modelo", modelo, "--exageracion", str(expresividad), "--cfg", str(ritmo), "--temperatura", str(variacion)]
+prueba = ["--prueba", texto_de_prueba] if texto_de_prueba.strip() else ["--prueba"]
+if correr(BASE + AJUSTES + prueba) == 0:
+    import glob
+    ultima = max(glob.glob(SALIDA + "/*/prueba.wav"), key=os.path.getmtime)
+    display(Audio(filename=ultima))
+""", title=True),
+    md("## 5. Generar el audiolibro"),
+    py("""
+#@title ▶ Generar
+#@markdown Deja **partes** vacío para todo el libro, o pon por ejemplo `1-2` para probar con los primeros capítulos.
+#@markdown En una GPU T4 gratis tarda más o menos lo mismo que dura el audio (un libro de 8 h ≈ 6 a 10 h).
+#@markdown Si se corta, ejecuta otra vez este paso: sigue donde iba.
+partes = ""  #@param {type:"string"}
+extra = ["--partes", partes] if partes.strip() else []
+if correr(BASE + AJUSTES + extra) == 0:
+    print("\\n📱 Ahora en el celular: Drive → Audiolibros → descarga el .zip → app Audiolibro → + → escógelo.")
+""", title=True),
+    md("""
+### Consejos
+
+- **La voz no se parece**: graba otra muestra más limpia (sin eco, cerca del micrófono) de unos 15 s.
+- **Habla muy rápido o atropellado**: baja *Fidelidad al ritmo* a 0.3.
+- **Suena plano**: sube *Expresividad* a 0.6–0.7.
+- **Se inventa palabras o repite**: baja *Variación* a 0.6. El programa ya repite solo las frases que salen raras.
+- **Colab gratis** da varias horas de GPU al día. Para libros largos genera por partes (`1-5`, luego `6-10`…) y al final
+  deja *partes* vacío: junta todo sin volver a generar lo que ya está.
+- Usa voces tuyas o de personas que te den permiso. Es para tu uso personal.
+"""),
+]
+
+nb = {
+    "nbformat": 4, "nbformat_minor": 0,
+    "metadata": {"colab": {"provenance": [], "gpuType": "T4", "toc_visible": True},
+                 "accelerator": "GPU", "kernelspec": {"name": "python3", "display_name": "Python 3"},
+                 "language_info": {"name": "python"}},
+    "cells": cells,
+}
+(here / "Audiolibro_voz_clonada.ipynb").write_text(json.dumps(nb, ensure_ascii=False, indent=1))
+print("ok")
