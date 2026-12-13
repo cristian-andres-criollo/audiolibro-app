@@ -1,0 +1,62 @@
+# Trabajo Investigación 8 — Memoria del cuaderno de Colab
+
+Esta es la memoria de trabajo **solo para el cuaderno de Colab** del proyecto Audiolibro.
+La lee cualquier sesión de Claude que vaya a probar o arreglar el cuaderno. Actualícela al
+final de cada sesión (sección «Bitácora»), súbala a Git, y así la otra sesión sabe dónde quedó todo.
+
+## Quién y cómo
+- El dueño escribe en español de Colombia y se le trata de **usted**. Es una app personal, solo para él.
+- Hay dos sesiones de Claude:
+  - **Sesión en la nube** (la usa desde el celular): escribe el código, hace commits y pushes.
+    No puede abrir Colab, Hugging Face ni su navegador.
+  - **Sesión local en su PC con Windows** (Claude Code en la app de escritorio, con la extensión Claude en Chrome):
+    abre Colab en Chrome, corre las celdas, lee los errores y corrige. **No usa Remote Control.**
+- Los **permisos de Google** (montar Drive, autorizar la cuenta) los acepta **siempre él mismo**. No los aceptes por él.
+- **No pongas en este archivo enlaces a su voz ni datos personales: el repositorio es público por ahora.**
+
+## Dónde está todo
+- Repo: `cristian-andres-criollo/audiolibro-app`, rama **`fase-1-app-android`**.
+- Cuaderno (Colab lo abre directo desde GitHub):
+  https://colab.research.google.com/github/cristian-andres-criollo/audiolibro-app/blob/fase-1-app-android/colab/Audiolibro_voz_clonada.ipynb
+- `colab/audiolibro_colab.py`: el generador (es lo que hay que arreglar).
+- `colab/make_notebook.py`: arma el `.ipynb` metiendo adentro el `.py`.
+  **Nunca edites el `.ipynb` a mano**: cambia el `.py` o `make_notebook.py` y luego corre
+  `python3 colab/make_notebook.py`. Haz commit de los tres archivos juntos.
+- Prueba sin GPU del armado completo:
+  `python3 colab/audiolibro_colab.py --libro algo.txt --voz voz.wav --salida /tmp/s --simular`
+- Salida en su Drive: `Mi unidad/Audiolibros/` (caché FLAC para reanudar + `<titulo>.audiolibro.zip`).
+
+## Qué hace el cuaderno (celdas)
+1. **Preparar**: revisa la GPU, monta Drive y hace `pip install` de chatterbox (fijado al commit
+   `ab55923c27757c90cfcc407baa57dc25a7d25217`; la versión 0.1.7 de PyPI NO sirve porque no trae `t3_model`),
+   pymupdf, num2words y soundfile. Define `correr(args)` y `desde_drive(valor, prefijo)`.
+2. **Tu voz**: el campo `voz_en_drive` acepta un enlace de compartir de Drive (lo descarga con la API de Drive
+   tras `auth.authenticate_user()`), un nombre de archivo (lo busca en todo Mi unidad) o nada (botón de subir).
+   La muestra ideal es de 10 a 20 s, con calma y sin ruido.
+3. **El libro**: igual que la voz (PDF, EPUB o TXT) y luego `--listar`.
+4. **Probar la voz**: `--prueba` con controles de modelo (`latam`/`v3`), expresividad, cfg y temperatura.
+5. **Generar**: `--partes` (vacío = todo el libro). Si Colab se corta, se reanuda desde la caché en Drive.
+6. Consejos.
+
+El `.audiolibro.zip` se importa en la app con el botón **+**.
+
+## Riesgos conocidos (sin probar todavía con el modelo real)
+- El modelo `ResembleAI/Chatterbox-Multilingual-es-mx-latam` se carga con `list_repo_files` + `from_local`,
+  con respaldo a `from_pretrained(t3_model="v3")`. **Nunca se ha corrido de verdad**: Hugging Face está
+  bloqueado en la sesión de la nube. Es lo primero que puede fallar.
+- El proyecto Chatterbox está archivado (MIT). Si el commit fijado deja de instalar, busca otro commit cercano.
+- `synth_chunk` reintenta hasta 3 veces si la duración no cuadra con el texto (relación fuera de 0.45–2.0, o ≥ 38 s).
+- Preferencias de GPU: tiene Colab **Pro**. Use **T4** para probar y **L4** para libros largos. No use A100.
+
+## Cómo trabajar (sesión local)
+1. `git pull` en la rama `fase-1-app-android` antes de empezar.
+2. Abre el enlace del cuaderno en Chrome. Recarga la página para tomar la última versión.
+3. Corre una celda a la vez. Si sale un error rojo, copia el texto completo.
+4. Arregla en `colab/audiolibro_colab.py` o `colab/make_notebook.py`, prueba con `--simular` si aplica,
+   regenera el `.ipynb`, haz commit y push, recarga Colab y repite.
+5. Al terminar, anota en la Bitácora qué funcionó, qué falló y qué falta. Haz commit y push.
+
+## Bitácora
+- **2026-12-13 (nube)**: primer intento del dueño. La celda 2 falló con `FileNotFoundError` porque pegó un
+  enlace de Drive y el campo solo aceptaba rutas. Se agregó `desde_drive()` (commit `a0d41f5`).
+  **Pendiente**: correr las celdas 1 a 4 con el modelo real y escuchar la muestra.
