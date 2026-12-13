@@ -18,8 +18,39 @@ export interface LoadOptions {
   voiceId: string | null;
 }
 
+export interface NeuralStatus {
+  available: boolean;
+  installed: boolean;
+  downloading: boolean;
+  sizeBytes: number;
+}
+
+/** Voces del modelo Supertonic 3 (orden del archivo voice.bin). */
+export const NEURAL_VOICES: { sid: number; name: string; gender: 'F' | 'M' }[] = [
+  { sid: 0, name: 'Lucía', gender: 'F' },
+  { sid: 1, name: 'Sofía', gender: 'F' },
+  { sid: 2, name: 'Valentina', gender: 'F' },
+  { sid: 3, name: 'Camila', gender: 'F' },
+  { sid: 4, name: 'Isabela', gender: 'F' },
+  { sid: 5, name: 'Mateo', gender: 'M' },
+  { sid: 6, name: 'Santiago', gender: 'M' },
+  { sid: 7, name: 'Andrés', gender: 'M' },
+  { sid: 8, name: 'Gabriel', gender: 'M' },
+  { sid: 9, name: 'Tomás', gender: 'M' },
+];
+export const NEURAL_MODEL = 'supertonic-3';
+export const neuralVoiceId = (sid: number) => `neural:${NEURAL_MODEL}:${sid}`;
+export const isNeural = (id: string | null) => !!id && id.startsWith('neural:');
+export function neuralVoiceName(id: string | null): string | null {
+  if (!isNeural(id)) return null;
+  const sid = Number(id!.split(':').pop());
+  return NEURAL_VOICES.find(v => v.sid === sid)?.name ?? null;
+}
+
 export type EngineEvent =
   | { type: 'progress'; index: number }
+  | { type: 'buffering'; buffering: boolean }
+  | { type: 'download'; done: number; total: number }
   | { type: 'state'; playing: boolean; reason?: 'ended' | 'sleep' | 'focus' | 'noisy' | 'error' | 'user'; message?: string };
 
 /** Motor de lectura: el nativo de Android o el del navegador. */
@@ -40,6 +71,13 @@ export interface Engine {
   /** Estado real (el servicio nativo pudo seguir leyendo con la app cerrada). */
   state(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openVoiceSettings?(): Promise<void>;
+  /** Voz neuronal sin internet (solo en la app de Android). */
+  neuralStatus(): Promise<NeuralStatus>;
+  downloadNeural(): Promise<void>;
+  cancelDownload(): Promise<void>;
+  deleteNeural(): Promise<void>;
+  preview(voiceId: string | null, text: string): Promise<void>;
+  setQuality(steps: number): Promise<void>;
   on(listener: (e: EngineEvent) => void): void;
 }
 

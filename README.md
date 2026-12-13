@@ -22,6 +22,7 @@ misma llave de pruebas, `android/app/audiolibro-debug.keystore`).
 | Lectura de PDF | PDF.js: quita encabezados y pies que se repiten, números de página y guiones de corte; usa el índice del PDF como capítulos |
 | Lectura de EPUB | JSZip + DOMParser, con el índice (nav/NCX) del libro |
 | Biblioteca y progreso | IndexedDB en el celular |
+| Voz natural (sin internet) | Supertonic 3 vía sherpa-onnx 2.0.4: 10 voces en español generadas en el celular (`NeuralSpeaker`, `VoiceModels`). El modelo (~123 MB) se descarga desde la app |
 | Voz en Android | Plugin nativo propio (`ReaderPlugin` + `ReaderService`): servicio en primer plano con el motor de voz de Android, MediaSession, notificación, pausa al desconectar audífonos o al entrar una llamada |
 | Voz en el navegador | Web Speech API (solo para probar en el PC) |
 
@@ -38,6 +39,6 @@ npm run android:sync # compilar la web y copiarla al proyecto Android
 ## Hoja de ruta
 
 - [x] **Fase 1:** app Android instalable, biblioteca, progreso, lectura en segundo plano, EPUB/TXT, capítulos, búsqueda, temporizador.
-- [ ] **Fase 2:** voces neurales dentro del celular (sherpa-onnx con Kokoro/Piper), sin internet.
+- [x] **Fase 2:** voces neuronales dentro del celular (Supertonic 3 con sherpa-onnx), sin internet, y rediseño de la interfaz.
 - [ ] **Fase 3:** voces de estudio y clonación (Qwen3-TTS / Chatterbox) generando el audiolibro en Colab o Kaggle con GPU gratuita.
 - [ ] **Fase 4:** OCR para PDF escaneados, sincronizar entre PC y celular.

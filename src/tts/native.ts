@@ -1,5 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { Engine, EngineEvent, LoadOptions, VoiceInfo } from './engine';
+import type { Engine, EngineEvent, LoadOptions, NeuralStatus, VoiceInfo } from './engine';
 
 interface NativeVoice {
   name: string;
@@ -21,6 +21,14 @@ interface ReaderPlugin {
   setStopAt(o: { index: number }): Promise<void>;
   getState(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openTtsSettings(): Promise<void>;
+  getNeuralStatus(): Promise<{ installed: boolean; downloading: boolean; sizeBytes: number }>;
+  downloadVoice(o: { model: string }): Promise<void>;
+  cancelDownload(): Promise<void>;
+  deleteVoice(o: { model: string }): Promise<void>;
+  preview(o: { voice: string | null; text: string }): Promise<void>;
+  setNeuralQuality(o: { steps: number }): Promise<void>;
+  addListener(event: 'buffering', cb: (d: { buffering: boolean }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'download', cb: (d: { done: number; total: number }) => void): Promise<PluginListenerHandle>;
   checkPermissions(): Promise<{ notifications: string }>;
   requestPermissions(): Promise<{ notifications: string }>;
   addListener(event: 'progress', cb: (d: { bookId: string; index: number }) => void): Promise<PluginListenerHandle>;
@@ -37,6 +45,8 @@ export class NativeEngine implements Engine {
 
   async init() {
     await Reader.addListener('progress', d => this.emit({ type: 'progress', index: d.index }));
+    await Reader.addListener('buffering', d => this.emit({ type: 'buffering', buffering: d.buffering }));
+    await Reader.addListener('download', d => this.emit({ type: 'download', done: d.done, total: d.total }));
     await Reader.addListener('state', d =>
       this.emit({ type: 'state', playing: d.playing, reason: d.reason as never, message: d.message }),
     );
@@ -81,6 +91,15 @@ export class NativeEngine implements Engine {
   setStopAt(index: number) { return Reader.setStopAt({ index }); }
   state() { return Reader.getState(); }
   openVoiceSettings() { return Reader.openTtsSettings(); }
+  async neuralStatus(): Promise<NeuralStatus> {
+    const s = await Reader.getNeuralStatus();
+    return { available: true, ...s };
+  }
+  downloadNeural() { return Reader.downloadVoice({ model: 'supertonic-3' }); }
+  cancelDownload() { return Reader.cancelDownload(); }
+  deleteNeural() { return Reader.deleteVoice({ model: 'supertonic-3' }); }
+  preview(voice: string | null, text: string) { return Reader.preview({ voice, text }); }
+  setQuality(steps: number) { return Reader.setNeuralQuality({ steps }); }
 }
 
 const REGION: Record<string, string> = {

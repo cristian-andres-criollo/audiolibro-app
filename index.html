@@ -3,80 +3,112 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#f5f0e8" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#16130f" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#0f0e13" />
   <title>Audiolibro</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body>
   <!-- BIBLIOTECA -->
   <section id="library" class="view">
-    <header class="topbar">
-      <h1 class="brand">Audio<span>libro</span></h1>
-      <label class="btn primary" for="fileInput">＋ Agregar</label>
+    <header class="lib-head">
+      <div>
+        <p class="eyebrow" id="libCount">Tu biblioteca</p>
+        <h1 class="display">Audiolibro</h1>
+      </div>
+      <label class="round-btn accent" for="fileInput" aria-label="Agregar documento" data-icon="plus"></label>
       <input type="file" id="fileInput" accept=".pdf,.epub,.txt,.md,application/pdf,application/epub+zip,text/plain" hidden />
     </header>
 
+    <div id="voiceBanner" hidden></div>
+
     <div id="importCard" class="card import" hidden>
-      <p id="importLabel">Preparando…</p>
+      <div class="import-row">
+        <span class="spinner"></span>
+        <p id="importLabel">Preparando…</p>
+      </div>
       <div class="bar"><div id="importBar"></div></div>
     </div>
 
-    <ul id="bookList" class="books"></ul>
+    <div id="continueWrap"></div>
+
+    <h2 class="section-title" id="allTitle" hidden>Todos tus documentos</h2>
+    <div id="grid" class="grid"></div>
 
     <div id="emptyState" class="empty" hidden>
-      <div class="empty-icon">📚</div>
-      <h2>Tu biblioteca está vacía</h2>
-      <p>Agrega un PDF, EPUB o TXT y te lo leo en voz alta, incluso con la pantalla apagada.</p>
-      <label class="btn primary big" for="fileInput">Elegir documento</label>
+      <div class="empty-art" data-icon="book"></div>
+      <h2>Convierte tus documentos en audiolibros</h2>
+      <p>Agrega un PDF, EPUB o TXT y te lo leo en voz alta, incluso con la pantalla apagada y con audífonos.</p>
+      <label class="btn accent big" for="fileInput"><span data-icon="plus"></span> Elegir documento</label>
     </div>
-
     <p class="foot" id="engineInfo"></p>
   </section>
 
+  <!-- MINI REPRODUCTOR -->
+  <div id="mini" class="mini" hidden>
+    <div id="miniCover"></div>
+    <div class="mini-text">
+      <strong id="miniTitle"></strong>
+      <span id="miniSub"></span>
+    </div>
+    <button class="round-btn" id="miniPlay" aria-label="Reproducir" data-icon="play"></button>
+    <div class="mini-progress"><div id="miniBar"></div></div>
+  </div>
+
   <!-- REPRODUCTOR -->
   <section id="player" class="view" hidden>
-    <header class="topbar">
-      <button class="icon-btn" id="btnBack" aria-label="Volver a la biblioteca">←</button>
-      <div class="titles">
-        <h2 id="pTitle">—</h2>
-        <p id="pSection">—</p>
+    <header class="p-head">
+      <button class="icon-btn" id="btnBack" aria-label="Volver a la biblioteca" data-icon="down"></button>
+      <div class="seg" role="tablist">
+        <button role="tab" data-mode="text" class="on">Texto</button>
+        <button role="tab" data-mode="cover">Portada</button>
       </div>
-      <button class="icon-btn" id="btnChapters" aria-label="Capítulos">☰</button>
+      <button class="icon-btn" id="btnChapters" aria-label="Capítulos" data-icon="list"></button>
     </header>
 
-    <article id="reader" class="reader" aria-live="off"></article>
+    <div id="coverMode" class="cover-mode" hidden>
+      <div id="bigCover"></div>
+      <h2 id="cTitle" class="display"></h2>
+      <p id="cSection"></p>
+      <p id="cSentence" class="c-sentence"></p>
+    </div>
+
+    <article id="reader" class="reader"></article>
 
     <footer class="dock">
+      <div class="dock-title">
+        <strong id="pTitle"></strong>
+        <span id="pSection"></span>
+      </div>
       <input type="range" id="seek" min="0" value="0" step="1" aria-label="Posición" />
-      <div class="dock-meta">
-        <span id="pPercent">0%</span>
-        <span id="pRemaining">—</span>
+      <div class="times">
+        <span id="tElapsed">0:00</span>
+        <span id="tPercent">0%</span>
+        <span id="tRemaining">-0:00</span>
       </div>
       <div class="controls">
-        <button class="icon-btn" id="btnPrev" aria-label="Frase anterior">⏮</button>
-        <button class="icon-btn" id="btnBack10" aria-label="Retroceder un párrafo">↺</button>
-        <button class="play" id="btnPlay" aria-label="Reproducir">▶</button>
-        <button class="icon-btn" id="btnFwd10" aria-label="Avanzar un párrafo">↻</button>
-        <button class="icon-btn" id="btnNext" aria-label="Frase siguiente">⏭</button>
+        <button class="icon-btn" id="btnPrevChapter" aria-label="Capítulo anterior" data-icon="prev"></button>
+        <button class="icon-btn big" id="btnBackSentence" aria-label="Frase anterior" data-icon="rewind"></button>
+        <button class="play" id="btnPlay" aria-label="Reproducir"></button>
+        <button class="icon-btn big" id="btnFwdSentence" aria-label="Frase siguiente" data-icon="forward"></button>
+        <button class="icon-btn" id="btnNextChapter" aria-label="Capítulo siguiente" data-icon="next"></button>
       </div>
-      <div class="chips">
-        <button class="chip" id="chipRate">1.0×</button>
-        <button class="chip" id="chipVoice">🗣 Voz</button>
-        <button class="chip" id="chipSleep">🌙 Apagar</button>
-        <button class="chip" id="chipSearch">🔍 Buscar</button>
+      <div class="tools">
+        <button class="tool" id="btnRate"><span data-icon="speed"></span><span id="rateLabel">1×</span></button>
+        <button class="tool wide" id="btnVoice"><span data-icon="voice"></span><span id="voiceLabel">Voz</span></button>
+        <button class="tool icon-only" id="btnSleep" aria-label="Apagar automáticamente"><span data-icon="moon"></span><span id="sleepLabel"></span></button>
+        <button class="tool icon-only" id="btnSearch" aria-label="Buscar"><span data-icon="search"></span></button>
       </div>
-      <p id="pStatus" class="status"></p>
     </footer>
   </section>
 
-  <!-- HOJAS INFERIORES -->
+  <!-- HOJA INFERIOR -->
   <div id="scrim" class="scrim" hidden></div>
   <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true">
     <div class="sheet-handle"></div>
     <div id="sheetBody"></div>
   </div>
+
+  <div id="toast" class="toast" hidden></div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>

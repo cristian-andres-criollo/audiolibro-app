@@ -3,7 +3,7 @@
  * leen de corrido. Los fragmentos nunca cruzan el límite de un párrafo, para
  * que la voz haga la pausa natural entre párrafos y títulos.
  */
-export const CHUNK_TARGET = 260;
+export const CHUNK_TARGET = 200;
 const CHUNK_HARD_MAX = 420;
 
 // Fin de oración: . ! ? … seguido de espacio y algo que inicia oración.

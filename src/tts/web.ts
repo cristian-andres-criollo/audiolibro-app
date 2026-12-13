@@ -1,4 +1,4 @@
-import type { Engine, EngineEvent, LoadOptions, VoiceInfo } from './engine';
+import type { Engine, EngineEvent, LoadOptions, NeuralStatus, VoiceInfo } from './engine';
 
 function score(v: SpeechSynthesisVoice): number {
   const n = v.name.toLowerCase();
@@ -146,6 +146,37 @@ export class WebEngine implements Engine {
   }
 
   async setStopAt(index: number) { this.stopAt = index; }
+
+  // Con ?demo-voces en la URL se simulan las voces naturales para probar la interfaz en el PC.
+  private demo = new URLSearchParams(location.search).has('demo-voces');
+
+  async neuralStatus(): Promise<NeuralStatus> {
+    if (this.demo) return { available: true, installed: localStorage.getItem('demo-voces') === '1', downloading: false, sizeBytes: 123 * 1048576 };
+    return { available: false, installed: false, downloading: false, sizeBytes: 0 };
+  }
+  async downloadNeural() {
+    if (!this.demo) throw new Error('Las voces neuronales solo están en la app de Android.');
+    const total = 123 * 1048576;
+    for (let d = 0; d <= total; d += total / 10) {
+      this.emit({ type: 'download', done: d, total });
+      await new Promise(r => setTimeout(r, 120));
+    }
+    localStorage.setItem('demo-voces', '1');
+  }
+  async cancelDownload() {}
+  async deleteNeural() { localStorage.removeItem('demo-voces'); }
+  async setQuality() {}
+
+  async preview(voiceId: string | null, text: string) {
+    this.stopSpeech();
+    if (this.playing) { this.playing = false; this.emit({ type: 'state', playing: false, reason: 'user' }); }
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'es';
+    const voice = speechSynthesis.getVoices().find(v => v.name === voiceId);
+    if (voice) { u.voice = voice; u.lang = voice.lang; }
+    u.rate = this.opts?.rate ?? 1;
+    speechSynthesis.speak(u);
+  }
 
   async state() {
     return { bookId: this.opts?.bookId ?? null, index: this.index, playing: this.playing };
