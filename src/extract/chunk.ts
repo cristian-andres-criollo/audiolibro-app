@@ -80,9 +80,52 @@ export function tidy(text: string): string {
     .trim();
 }
 
+const ABBREVIATIONS: [RegExp, string][] = [
+  [/\bDra\./g, 'doctora'], [/\bDr\./g, 'doctor'],
+  [/\bSrta\./g, 'señorita'], [/\bSra\./g, 'señora'], [/\bSr\./g, 'señor'],
+  [/\bSres\./g, 'señores'], [/\bUds\./g, 'ustedes'], [/\bUd\./g, 'usted'],
+  [/\bVd\./g, 'usted'], [/\bLic\./g, 'licenciado'], [/\bIng\./g, 'ingeniero'], [/\bProf\./g, 'profesor'],
+  [/\bArq\./g, 'arquitecto'], [/\bAv\./g, 'avenida'], [/\bAvda\./g, 'avenida'], [/\bCra\./g, 'carrera'],
+  [/\bCl\./g, 'calle'], [/\bpágs?\./g, 'página'], [/\bpp\./g, 'páginas'], [/\bcap\./gi, 'capítulo'],
+  [/\b(?:núm|nro|No)\.(?=\s*\d)/g, 'número'], [/\bn\.º/g, 'número'], [/\baprox\./g, 'aproximadamente'],
+  [/\betc\.(?=\s*$)/g, 'etcétera.'], [/\betc\./g, 'etcétera'], [/\bEE\.\s?UU\./g, 'Estados Unidos'], [/\bvs\./g, 'contra'],
+  [/\bp\.\s?ej\./g, 'por ejemplo'], [/\bvol\./g, 'volumen'], [/\bed\./g, 'edición'],
+  [/\bS\.A\.(?=\s|$)/g, 'ese a'], [/\bkm\b/g, 'kilómetros'], [/\bkg\b/g, 'kilos'],
+];
+
+const ROMAN: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+function romanToInt(r: string): number {
+  let n = 0;
+  for (let i = 0; i < r.length; i++) {
+    const v = ROMAN[r[i]];
+    const next = ROMAN[r[i + 1]] ?? 0;
+    n += v < next ? -v : v;
+  }
+  return n;
+}
+const ORDINALS = ['', 'primero', 'segundo', 'tercero', 'cuarto', 'quinto', 'sexto', 'séptimo', 'octavo', 'noveno', 'décimo'];
+const ROMAN_CONTEXT = /^(siglos?|cap[ií]tulos?|tomos?|partes?|libros?|vol[uú]menes|volumen|actos?|escenas?|lecci[oó]n|tema|unidad|art[ií]culo|fase|nivel)$/i;
+
+/** "siglo XXI" → "siglo 21"; "Felipe II" → "Felipe segundo". */
+function expandRoman(text: string): string {
+  return text.replace(/(\S+)\s+([IVXLCDM]{1,7})\b(?![.'’]?\w)/g, (m, prev: string, roman: string) => {
+    if (!/^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/.test(roman)) return m;
+    const n = romanToInt(roman);
+    if (!n) return m;
+    const word = prev.replace(/[^\p{L}]/gu, '');
+    if (ROMAN_CONTEXT.test(word)) return `${prev} ${n}`;
+    // Nombre propio + número romano (reyes, papas): ordinal hasta décimo.
+    if (/^\p{Lu}\p{Ll}+$/u.test(prev)) return `${prev} ${n <= 10 ? ORDINALS[n] : n}`;
+    return m;
+  });
+}
+
 /** Texto que se le pasa a la voz (lo que se ve no cambia). */
 export function toSpeech(text: string): string {
-  return text
+  let t = text;
+  for (const [re, rep] of ABBREVIATIONS) t = t.replace(re, rep);
+  t = expandRoman(t);
+  return t
     .replace(/https?:\/\/\S+/g, ' enlace ')
     .replace(/www\.\S+/g, ' enlace ')
     .replace(/(\d)\s?%/g, '$1 por ciento')
