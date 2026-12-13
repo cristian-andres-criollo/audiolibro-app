@@ -150,7 +150,7 @@ else:
     os.replace(nombre, LIBRO)
 BASE = ["/content/audiolibro_colab.py", "--libro", LIBRO, "--voz", VOZ, "--salida", SALIDA,
         "--nombre-voz", nombre_voz] + (["--titulo", titulo] if titulo.strip() else [])
-correr(BASE + ["--listar"])
+_ = correr(BASE + ["--listar"])  # «_ =» para que Colab no imprima el 0 que devuelve
 """, title=True),
     md("## 4. Probar la voz"),
     py("""

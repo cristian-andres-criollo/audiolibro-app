@@ -243,9 +243,42 @@ def extract(path: Path) -> Book:
         book = extract_epub(path)
     else:
         book = extract_txt(path)
+    drop_index_pages(book)
     if not book.paras:
         sys.exit("No encontré texto en el libro. Si es un PDF escaneado, todavía no se puede leer.")
     return book
+
+
+# «Capítulo I: Después De La Audiencia ............ 7»: línea de índice con puntos guía y número de página.
+INDEX_LINE = re.compile(r"(?:\.\s?|…\s?|·\s?|_\s?){4,}\s*\d{1,4}\s*$")
+INDEX_TITLE = re.compile(r"^(tabla de contenidos?|[íi]ndice( general)?|contenidos?|sumario)\.?$", re.I)
+
+
+def drop_index_pages(book: Book) -> None:
+    """Quita la tabla de contenido del libro: no se lee en voz alta ni cuenta como capítulo."""
+    paras = book.paras
+    drop: set[int] = set()
+    for i, p in enumerate(paras):
+        if len(p.text) <= 160 and INDEX_LINE.search(p.text):
+            drop.add(i)
+        elif INDEX_TITLE.match(p.text):
+            # El título del índice, y lo que le sigue si son líneas que terminan en número de página.
+            j = i + 1
+            while j < len(paras) and len(paras[j].text) <= 160 and re.search(r"\s\d{1,4}$", paras[j].text):
+                drop.add(j)
+                j += 1
+            if j > i + 1 or (j < len(paras) and INDEX_LINE.search(paras[j].text)):
+                drop.add(i)
+    if not drop or len(drop) == len(paras):
+        return
+    new_index, kept = {}, []
+    for i, p in enumerate(paras):
+        new_index[i] = len(kept)  # un título borrado apunta al párrafo siguiente que sí queda
+        if i not in drop:
+            kept.append(p)
+    book.paras = kept
+    book.toc = [(t, lvl, min(new_index[i], len(kept) - 1)) for t, lvl, i in book.toc
+                if i not in drop and not INDEX_LINE.search(t) and not INDEX_TITLE.match(t)]
 
 
 # ───────────────────────── normalización ─────────────────────────
@@ -617,6 +650,11 @@ def build(args) -> None:
     if args.listar:
         for i, (a, b) in enumerate(groups, 1):
             name = next((s["title"] for s in sections if a <= s["chunk"] < b), "")
+            if not name or a not in {s["chunk"] for s in sections}:
+                # La parte empieza a mitad de un capítulo largo que se partió en varios archivos.
+                prev = [s["title"] for s in sections if s["chunk"] < a]
+                if prev:
+                    name = prev[-1] + " (continuación)"
             mins = sum(len(c.speech) for c in chunks[a:b]) / 14.5 / 60
             print(f"  {i:3d}. {name[:60]:60s} ~{mins:5.1f} min")
         return
