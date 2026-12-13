@@ -20,6 +20,7 @@ import com.getcapacitor.annotation.Permission;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Puente entre la app web y el servicio de lectura nativo. */
@@ -90,11 +91,90 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     }
 
     @Override
-    public void onState(boolean playing, String reason) {
+    public void onState(boolean playing, String reason, String message) {
         JSObject d = new JSObject();
         d.put("playing", playing);
         d.put("reason", reason);
+        if (message != null) d.put("message", message);
         notifyListeners("state", d);
+    }
+
+    @Override
+    public void onBuffering(boolean buffering) {
+        JSObject d = new JSObject();
+        d.put("buffering", buffering);
+        notifyListeners("buffering", d);
+    }
+
+    // ───────────── voces neuronales ─────────────
+
+    private final AtomicBoolean downloadCancelled = new AtomicBoolean(false);
+    private volatile boolean downloading = false;
+
+    @PluginMethod
+    public void getNeuralStatus(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("model", VoiceModels.SUPERTONIC);
+        r.put("installed", VoiceModels.isInstalled(getContext(), VoiceModels.SUPERTONIC));
+        r.put("downloading", downloading);
+        r.put("sizeBytes", VoiceModels.SUPERTONIC_BYTES);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void downloadVoice(PluginCall call) {
+        if (downloading) {
+            call.reject("Ya hay una descarga en curso");
+            return;
+        }
+        downloading = true;
+        downloadCancelled.set(false);
+        final String model = call.getString("model", VoiceModels.SUPERTONIC);
+        new Thread(() -> {
+            try {
+                VoiceModels.download(getContext(), model, (done, total) -> {
+                    JSObject d = new JSObject();
+                    d.put("model", model);
+                    d.put("done", done);
+                    d.put("total", total);
+                    notifyListeners("download", d);
+                }, downloadCancelled);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(downloadCancelled.get() ? "Descarga cancelada" : ("No se pudo descargar la voz: " + e.getMessage()));
+            } finally {
+                downloading = false;
+            }
+        }, "descarga-voz").start();
+    }
+
+    @PluginMethod
+    public void cancelDownload(PluginCall call) {
+        downloadCancelled.set(true);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void deleteVoice(PluginCall call) {
+        final String model = call.getString("model", VoiceModels.SUPERTONIC);
+        withService(call, s -> {
+            s.pause();
+            VoiceModels.delete(getContext(), model);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void preview(PluginCall call) {
+        String voice = call.getString("voice");
+        String text = call.getString("text", "Hola, así sueno leyendo tus documentos.");
+        withService(call, s -> { s.preview(voice, text); call.resolve(); });
+    }
+
+    @PluginMethod
+    public void setNeuralQuality(PluginCall call) {
+        int steps = call.getInt("steps", 6);
+        withService(call, s -> { s.setNeuralSteps(steps); call.resolve(); });
     }
 
     // ───────────── métodos ─────────────

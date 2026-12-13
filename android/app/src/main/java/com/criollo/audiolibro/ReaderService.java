@@ -47,7 +47,8 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
 
     public interface Listener {
         void onProgress(String bookId, int index);
-        void onState(boolean playing, String reason);
+        void onState(boolean playing, String reason, @Nullable String message);
+        void onBuffering(boolean buffering);
     }
 
     public class LocalBinder extends Binder {
@@ -82,6 +83,13 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     @Nullable private String voiceName = null;
     private boolean playing = false;
     private boolean foreground = false;
+
+    /** Voz neuronal (sherpa-onnx). Si useNeural es false se usa la voz del sistema. */
+    private NeuralSpeaker neural;
+    private boolean useNeural = false;
+    private int neuralSid = 0;
+    private int neuralSteps = 6;
+    static final String NEURAL_PREFIX = "neural:";
 
     /** Cada vez que se reinicia la cola sube; los callbacks viejos se ignoran. */
     private int generation = 0;
@@ -141,6 +149,17 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         createChannel();
         setupSession();
         tts = new TextToSpeech(this, this);
+        neural = new NeuralSpeaker(this, new NeuralSpeaker.Callbacks() {
+            @Override public void onStart(String tag, int index) { main.post(() -> onUtteranceStart(tag + SEP + index)); }
+            @Override public void onDone(String tag, int index) { main.post(() -> onUtteranceDone(tag + SEP + index)); }
+            @Override public void onBuffering(boolean b) { main.post(() -> { if (listener != null) listener.onBuffering(b); }); }
+            @Override public void onError(String message) {
+                main.post(() -> {
+                    pauseInternal("error");
+                    if (listener != null) listener.onState(false, "error", message);
+                });
+            }
+        });
     }
 
     @Override
@@ -193,6 +212,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
             tts.stop();
             tts.shutdown();
         }
+        neural.release();
         releaseFocus();
         if (wakeLock.isHeld()) wakeLock.release();
         session.setActive(false);
@@ -227,9 +247,25 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
             applyVoice();
             if (pendingPlay) {
                 pendingPlay = false;
-                if (playing) speakFrom(index);
+                if (playing && !useNeural) speakFrom(index);
             }
         });
+    }
+
+    /** "neural:supertonic-3:4" → voz neuronal 4; cualquier otro nombre → voz del sistema. */
+    private void parseVoice(@Nullable String voice) {
+        if (voice != null && voice.startsWith(NEURAL_PREFIX)) {
+            useNeural = true;
+            try {
+                neuralSid = Integer.parseInt(voice.substring(voice.lastIndexOf(':') + 1));
+            } catch (NumberFormatException e) {
+                neuralSid = 0;
+            }
+            voiceName = null;
+        } else {
+            useNeural = false;
+            voiceName = voice;
+        }
     }
 
     private void applyVoice() {
@@ -272,6 +308,13 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     private static final String SEP = "#";
 
     private void speakFrom(int start) {
+        if (useNeural) {
+            generation++;
+            if (ttsReady) tts.stop();
+            neural.start(chunks, start, neuralSid, rate, neuralSteps, String.valueOf(generation));
+            return;
+        }
+        neural.stop();
         if (!ttsReady) { pendingPlay = true; return; }
         generation++;
         tts.stop();
@@ -313,7 +356,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         if (q < 0 || !playing) return;
         index = q;
         savePosition();
-        enqueueAhead(false);
+        if (!useNeural) enqueueAhead(false);
         updateSessionAndNotification();
         if (listener != null) listener.onProgress(bookId, index);
     }
@@ -347,7 +390,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         this.chunks = chunks;
         this.index = clamp(index);
         this.rate = rate;
-        this.voiceName = voice;
+        parseVoice(voice);
         this.stopAt = -1;
         main.removeCallbacks(sleepRunnable);
         applyVoice();
@@ -362,6 +405,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
             return;
         }
         playing = true;
+        applyVoice();
         wakeLock.acquire(6 * 60 * 60 * 1000L);
         registerNoisy();
         session.setActive(true);
@@ -378,6 +422,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         playing = false;
         generation++;
         if (ttsReady) tts.stop();
+        neural.stop();
         if (wakeLock.isHeld()) wakeLock.release();
         unregisterNoisy();
         if (!"focus".equals(reason) || !resumeOnFocusGain) releaseFocus();
@@ -407,7 +452,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     }
 
     void setVoice(@Nullable String voice) {
-        voiceName = voice;
+        parseVoice(voice);
         applyVoice();
         if (playing) speakFrom(index);
     }
@@ -440,7 +485,35 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     }
 
     private void notifyState(boolean isPlaying, String reason) {
-        if (listener != null) listener.onState(isPlaying, reason);
+        if (listener != null) listener.onState(isPlaying, reason, null);
+    }
+
+    void setNeuralSteps(int steps) {
+        neuralSteps = Math.max(2, Math.min(12, steps));
+        if (playing && useNeural) speakFrom(index);
+    }
+
+    /** Lee una frase de muestra con la voz indicada, sin mover la lectura. */
+    void preview(@Nullable String voice, String text) {
+        if (playing) pauseInternal("user");
+        generation++;
+        if (voice != null && voice.startsWith(NEURAL_PREFIX)) {
+            if (ttsReady) tts.stop();
+            int sid = 0;
+            try { sid = Integer.parseInt(voice.substring(voice.lastIndexOf(':') + 1)); } catch (NumberFormatException ignored) { }
+            neural.preview(text, sid, rate, neuralSteps);
+            return;
+        }
+        neural.stop();
+        if (!ttsReady) return;
+        String saved = voiceName;
+        boolean savedNeural = useNeural;
+        parseVoice(voice);
+        applyVoice();
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "muestra");
+        // La voz de la lectura se vuelve a aplicar al dar play.
+        voiceName = saved;
+        useNeural = savedNeural;
     }
 
     private boolean requestFocus() {

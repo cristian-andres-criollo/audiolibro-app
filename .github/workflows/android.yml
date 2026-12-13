@@ -43,6 +43,13 @@ jobs:
       - name: Copiar la web al proyecto Android
         run: npx cap sync android
 
+      - name: Descargar sherpa-onnx (voz neuronal)
+        run: |
+          mkdir -p android/app/libs
+          curl -sSL --retry 3 -o android/app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+          ls -lh android/app/libs
+
       - name: Compilar el APK
         working-directory: android
         env:
