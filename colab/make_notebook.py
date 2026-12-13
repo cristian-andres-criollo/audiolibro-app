@@ -68,6 +68,40 @@ if r.returncode:
 else:
     print("✅ Listo. Sigue con el paso 2.")
 
+def desde_drive(valor, prefijo):
+    # Acepta un enlace de Drive, una ruta dentro de "Mi unidad" o solo el nombre del archivo.
+    import re, glob, io
+    valor = valor.strip().strip('"').strip("'")
+    m = re.search(r"/d/([\\w-]{20,})", valor) or re.search(r"[?&]id=([\\w-]{20,})", valor)
+    if m:
+        fid = m.group(1)
+        try:
+            from google.colab import auth
+            from googleapiclient.discovery import build
+            from googleapiclient.http import MediaIoBaseDownload
+            auth.authenticate_user()
+            api = build("drive", "v3")
+            nombre = api.files().get(fileId=fid, fields="name", supportsAllDrives=True).execute()["name"]
+            destino = f"/content/{prefijo}_" + nombre.replace(" ", "_")
+            with io.FileIO(destino, "wb") as f:
+                baja = MediaIoBaseDownload(f, api.files().get_media(fileId=fid, supportsAllDrives=True))
+                listo = False
+                while not listo:
+                    _, listo = baja.next_chunk()
+            print("Descargado de Drive:", nombre)
+            return destino
+        except Exception as e:
+            raise SystemExit(f"❌ No pude abrir ese enlace de Drive ({e}). Revisa que el archivo sea tuyo o esté compartido.")
+    ruta = "/content/drive/MyDrive/" + valor.lstrip("/")
+    if os.path.isfile(ruta):
+        return ruta
+    nombre = os.path.basename(valor)
+    hallados = glob.glob("/content/drive/MyDrive/**/" + glob.escape(nombre), recursive=True)
+    if hallados:
+        print("Encontrado en:", hallados[0])
+        return hallados[0]
+    raise SystemExit(f"❌ No encontré «{valor}» en tu Drive. Pega el enlace de compartir o deja el campo vacío para subirlo.")
+
 def correr(args):
     # Ejecuta el generador en un proceso aparte y muestra su avance en vivo.
     p = subprocess.Popen([sys.executable, "-u", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -83,12 +117,12 @@ def correr(args):
     py("""
 #@title ▶ Subir la muestra de voz
 #@markdown Una grabación de **10 a 20 s** hablando con calma (wav, mp3, m4a u .ogg/.opus de WhatsApp).
-#@markdown Si ya la tienes en Drive, escribe aquí su ruta (por ejemplo `Audiolibros/mi_voz.ogg`) y no te pedirá subirla.
+#@markdown Si ya está en Drive, pega aquí su **enlace de compartir** o su nombre (por ejemplo `mi_voz.ogg`) y no te pedirá subirla.
 voz_en_drive = ""  #@param {type:"string"}
 nombre_voz = "Mi voz"  #@param {type:"string"}
 from google.colab import files
 if voz_en_drive.strip():
-    VOZ = "/content/drive/MyDrive/" + voz_en_drive.strip().lstrip("/")
+    VOZ = desde_drive(voz_en_drive, "voz")
 else:
     subida = files.upload()
     nombre = next(iter(subida))
@@ -101,12 +135,12 @@ display(Audio(filename=VOZ))
     md("## 3. El libro"),
     py("""
 #@title ▶ Subir el libro
-#@markdown PDF, EPUB o TXT. Si ya está en Drive, escribe su ruta (por ejemplo `Libros/novela.epub`).
+#@markdown PDF, EPUB o TXT. Si ya está en Drive, pega su **enlace de compartir** o su nombre (por ejemplo `novela.epub`).
 libro_en_drive = ""  #@param {type:"string"}
 titulo = ""  #@param {type:"string"}
 #@markdown *(deja el título vacío para usar el del libro)*
 if libro_en_drive.strip():
-    LIBRO = "/content/drive/MyDrive/" + libro_en_drive.strip().lstrip("/")
+    LIBRO = desde_drive(libro_en_drive, "libro")
 else:
     subida = files.upload()
     nombre = next(iter(subida))
