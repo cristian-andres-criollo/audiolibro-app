@@ -649,7 +649,9 @@ def build(args) -> None:
 
     if args.listar:
         for i, (a, b) in enumerate(groups, 1):
-            name = next((s["title"] for s in sections if a <= s["chunk"] < b), "")
+            # Varios capítulos cortos pueden ir en un mismo archivo: se nombran todos.
+            names = [s["title"] for s in sections if a <= s["chunk"] < b and s["level"] == 0]
+            name = " + ".join(n for n in names if n != "Inicio" or len(names) == 1)
             if not name or a not in {s["chunk"] for s in sections}:
                 # La parte empieza a mitad de un capítulo largo que se partió en varios archivos.
                 prev = [s["title"] for s in sections if s["chunk"] < a]
