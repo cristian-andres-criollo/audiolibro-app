@@ -18,6 +18,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- «Abrir con Audiolibro» / «Compartir» para el .audiolibro.zip que deja Colab en Drive.
+                 Drive a veces lo marca como octet-stream; si no es un audiolibro, la app lo avisa. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
 
         <service android:name=".ReaderService" android:exported="false" android:foregroundServiceType="mediaPlayback" />

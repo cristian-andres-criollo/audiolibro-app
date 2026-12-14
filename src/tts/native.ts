@@ -36,11 +36,25 @@ interface ReaderPlugin {
   addListener(event: 'download', cb: (d: { done: number; total: number }) => void): Promise<PluginListenerHandle>;
   checkPermissions(): Promise<{ notifications: string }>;
   requestPermissions(): Promise<{ notifications: string }>;
+  releaseIncoming(): Promise<void>;
+  addListener(event: 'incomingFile', cb: (d: IncomingFile) => void): Promise<PluginListenerHandle>;
   addListener(event: 'progress', cb: (d: { bookId: string; index: number }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'state', cb: (d: { playing: boolean; reason?: string; message?: string }) => void): Promise<PluginListenerHandle>;
 }
 
+/** Archivo que llegó de otra app con «Abrir con Audiolibro» (copiado por el plugin a la caché). */
+export interface IncomingFile { path?: string; name?: string; type?: string | null; error?: string }
+
 const Reader = registerPlugin<ReaderPlugin>('Reader');
+
+/**
+ * Avisa cada vez que llega un archivo por «Abrir con» / «Compartir», también el que abrió la app.
+ * `release` borra la copia temporal cuando ya se importó.
+ */
+export const incomingFiles = {
+  listen: (cb: (d: IncomingFile) => void) => Reader.addListener('incomingFile', cb),
+  release: () => Reader.releaseIncoming(),
+};
 
 /** Archivos de audio de los audiolibros grabados, guardados por el plugin en files/audiobooks. */
 export const nativeAudio = {

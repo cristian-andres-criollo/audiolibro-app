@@ -1,4 +1,5 @@
 import './styles.css';
+import { Capacitor } from '@capacitor/core';
 import type { BookContent, BookMeta, Section } from './types';
 import { detectFormat, extractFile } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
@@ -213,7 +214,7 @@ function openCloneSheet() {
       li('Sube una ', b('nota de voz de 10 a 20 s'), ' leyendo con calma, sin ruido.'),
       li('Sube el libro y escucha la muestra. Ajusta si hace falta.'),
       li('Genera el audiolibro: queda en ', b('Drive → Audiolibros'), '.'),
-      li('Descarga el ', b('.zip'), ' y aquí toca ', b('+'), ' para importarlo.'),
+      li('En Drive toca el ', b('.zip'), ' → ', b('Abrir con → Audiolibro'), ' (o descárgalo y aquí toca ', b('+'), ').'),
     ),
     link,
     h('p', { class: 'hint', style: 'text-align:center;margin-top:.8rem' } as never, 'Usa tu voz o la de alguien que te dé permiso.'),
@@ -1372,6 +1373,34 @@ async function start() {
     const last = books.find(inProgress);
     if (last) await openBook(last.id, { show: false });
   }
+  await listenIncomingFiles();
+}
+
+/** «Abrir con Audiolibro» desde Drive o Descargas: importa el archivo y lo abre listo para escuchar. */
+async function listenIncomingFiles() {
+  if (!Capacitor.isNativePlatform()) return;
+  const { incomingFiles } = await import('./tts/native');
+  let queue = Promise.resolve();
+  await incomingFiles.listen(d => {
+    queue = queue.then(async () => {
+      if (d.error || !d.path) {
+        toast(`No pude recibir el archivo: ${d.error ?? 'llegó vacío'}`, 7000);
+        return;
+      }
+      try {
+        // El plugin lo copió a la caché; se lee por el servidor local de Capacitor sin pasar por base64.
+        const res = await fetch(Capacitor.convertFileSrc(d.path));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        await importFile(new File([blob], d.name || 'archivo.zip', { type: d.type || blob.type }));
+      } catch (err) {
+        console.error(err);
+        toast(`No pude abrir el archivo: ${(err as Error).message ?? err}`, 7000);
+      } finally {
+        await incomingFiles.release().catch(() => {});
+      }
+    });
+  });
 }
 
 void start();

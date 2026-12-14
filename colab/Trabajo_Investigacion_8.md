@@ -96,4 +96,10 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     < 1,5 s esperado, el modelo saca 2–5 s y no cumple la relación ≤ 2,0. Si molesta, dar más margen a las
     frases cortas en `synth_chunk` (por ejemplo `dur <= 2 * expected + 1.5`).
   - El dueño importó el `.zip` en la app y **suena bien** con `v3` y los ajustes por defecto.
+  - **Cambio en la app (pedido por el dueño, hecho desde la sesión local)**: «Abrir con Audiolibro».
+    `AndroidManifest.xml` acepta VIEW/SEND de zip (y octet-stream, que usa Drive); `ReaderPlugin` copia el
+    archivo a `cache/incoming` y emite `incomingFile` (retenido hasta que la web escuche); `main.ts`
+    (`listenIncomingFiles`) lo baja con `convertFileSrc` y llama a `importFile`, que lo abre. Así en Drive basta
+    tocar el `.zip` → Abrir con → Audiolibro. Se descartó por ahora la sincronización automática con Drive
+    (pide credenciales OAuth en Google Cloud).
   - **Pendiente**: generar el resto del libro en L4 (`3-9` o vacío, que junta todo sin volver a generar lo que está en caché).

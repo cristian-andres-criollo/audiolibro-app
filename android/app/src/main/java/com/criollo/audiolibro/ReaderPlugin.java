@@ -2,10 +2,14 @@ package com.criollo.audiolibro;
 
 import android.Manifest;
 import android.content.ComponentName;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.IBinder;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 
 import androidx.annotation.Nullable;
@@ -22,6 +26,7 @@ import com.getcapacitor.annotation.Permission;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -60,6 +65,80 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     public void load() {
         Context ctx = getContext();
         ctx.bindService(new Intent(ctx, ReaderService.class), connection, Context.BIND_AUTO_CREATE);
+        // La app se abrió desde «Abrir con Audiolibro» estando cerrada.
+        handleIncoming(getActivity().getIntent());
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        // La app ya estaba abierta (launchMode singleTask) y llega otro archivo.
+        handleIncoming(intent);
+    }
+
+    // ───────────── archivos que llegan de otra app (Drive, Descargas…) ─────────────
+
+    private File incomingDir() {
+        return new File(getContext().getCacheDir(), "incoming");
+    }
+
+    /**
+     * Copia el archivo recibido a la caché (el permiso sobre el content:// de Drive es temporal)
+     * y avisa a la web con el evento "incomingFile". Se retiene hasta que la web escuche.
+     */
+    @SuppressWarnings("deprecation")
+    private void handleIncoming(@Nullable Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(action)) uri = intent.getData();
+        else if (Intent.ACTION_SEND.equals(action)) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (uri == null) return;
+        intent.setAction(null); // que no se vuelva a importar al girar la pantalla o volver a la app
+        final Uri src = uri;
+        getBridge().execute(() -> {
+            JSObject data = new JSObject();
+            try {
+                ContentResolver cr = getContext().getContentResolver();
+                String name = displayName(cr, src);
+                File dir = incomingDir();
+                deleteTree(dir);
+                if (!dir.mkdirs()) throw new java.io.IOException("No se pudo crear " + dir);
+                File out = new File(dir, name.replaceAll("[/\\\\]", "_"));
+                try (InputStream in = cr.openInputStream(src); FileOutputStream o = new FileOutputStream(out)) {
+                    if (in == null) throw new java.io.IOException("No se pudo leer el archivo");
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                }
+                data.put("path", out.getAbsolutePath());
+                data.put("name", name);
+                data.put("type", cr.getType(src));
+            } catch (Exception e) {
+                data.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+            }
+            notifyListeners("incomingFile", data, true);
+        });
+    }
+
+    private static String displayName(ContentResolver cr, Uri uri) {
+        try (Cursor c = cr.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        } catch (Exception ignored) { }
+        String last = uri.getLastPathSegment();
+        return last != null && !last.isEmpty() ? last : "archivo.zip";
+    }
+
+    /** Borra la copia temporal cuando la web ya lo importó. */
+    @PluginMethod
+    public void releaseIncoming(PluginCall call) {
+        getBridge().execute(() -> {
+            deleteTree(incomingDir());
+            call.resolve();
+        });
     }
 
     @Override
