@@ -87,5 +87,13 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     También se quitó el `0` suelto de la celda 3.
   - Truco de diagnóstico: se puede agregar una celda temporal en Colab (no se guarda en GitHub) y bajar el `.py`
     nuevo desde `raw.githubusercontent.com/…/<commit>/colab/audiolibro_colab.py` sin recargar el cuaderno.
-  - **Pendiente**: afinar expresividad/ritmo si hace falta; probar la celda 5 con `--partes 1-2`
-    e importar el `.zip` en la app.
+  - Celda 5 con `1-2` y `v3` (exp. 0.5, cfg 0.5, temp. 0.8): **funcionó** en la T4. 506 frases en ~1 h 38 min
+    (≈ 11–12 s por frase; ~0,8× tiempo real), 13 reintentos, sin errores. Resultado:
+    `Audiolibros/Seirei_Gensouki_Volumen_10_WP_partes_1_2.audiolibro.zip` (39 MB, 1,3 h): `001.mp3` 5,2 min,
+    `002.mp3` 75 min; manifest con 3 secciones (Introducción, Prólogo, Capítulo I) y tiempos por frase.
+    Con ese ritmo el libro entero (~6,8 h de audio) tardaría ~8 h en T4: para libros largos use L4.
+  - Los reintentos se concentran en frases muy cortas (nombres sueltos de la introducción): con texto de
+    < 1,5 s esperado, el modelo saca 2–5 s y no cumple la relación ≤ 2,0. Si molesta, dar más margen a las
+    frases cortas en `synth_chunk` (por ejemplo `dur <= 2 * expected + 1.5`).
+  - **Pendiente**: que el dueño importe el `.zip` en la app y lo escuche; afinar expresividad/ritmo si hace
+    falta; luego generar el resto (`3-9` o vacío, que junta todo sin volver a generar lo que está en caché).
