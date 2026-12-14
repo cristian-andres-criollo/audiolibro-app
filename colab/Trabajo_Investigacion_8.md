@@ -95,5 +95,5 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
   - Los reintentos se concentran en frases muy cortas (nombres sueltos de la introducción): con texto de
     < 1,5 s esperado, el modelo saca 2–5 s y no cumple la relación ≤ 2,0. Si molesta, dar más margen a las
     frases cortas en `synth_chunk` (por ejemplo `dur <= 2 * expected + 1.5`).
-  - **Pendiente**: que el dueño importe el `.zip` en la app y lo escuche; afinar expresividad/ritmo si hace
-    falta; luego generar el resto (`3-9` o vacío, que junta todo sin volver a generar lo que está en caché).
+  - El dueño importó el `.zip` en la app y **suena bien** con `v3` y los ajustes por defecto.
+  - **Pendiente**: generar el resto del libro en L4 (`3-9` o vacío, que junta todo sin volver a generar lo que está en caché).
