@@ -91,5 +91,12 @@ export interface Engine {
 export function sortVoices(list: VoiceInfo[]): VoiceInfo[] {
   const es = list.filter(v => v.lang.toLowerCase().startsWith('es'));
   const pool = es.length ? es : list;
-  return pool.sort((a, b) => b.quality - a.quality || a.name.localeCompare(b.name));
+  // Primero las de acento latino (es-US, es-MX, es-CO…), luego las de España; dentro, por calidad.
+  return pool.sort((a, b) => Number(isLatam(b)) - Number(isLatam(a)) || b.quality - a.quality || a.name.localeCompare(b.name));
+}
+
+/** Voz en español con acento de Latinoamérica (todo lo que no es es-ES). */
+export function isLatam(v: { lang: string }): boolean {
+  const [lang, region = ''] = v.lang.toLowerCase().split(/[-_]/);
+  return lang === 'es' && region !== '' && region !== 'es';
 }

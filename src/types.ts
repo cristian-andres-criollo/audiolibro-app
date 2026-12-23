@@ -25,6 +25,15 @@ export interface BookMeta {
   finished: boolean;
   /** Audiolibros grabados: duración real en segundos a 1×. */
   duration?: number;
+  /** Marcadores que puso el usuario. */
+  bookmarks?: Bookmark[];
+}
+
+export interface Bookmark {
+  chunk: number;
+  /** Cuándo se creó (ms). */
+  at: number;
+  note?: string;
 }
 
 /** Contenido pesado del libro. */

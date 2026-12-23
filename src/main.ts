@@ -8,7 +8,7 @@ import { audioSources, deleteAudio, saveAudioFile } from './storage/audio';
 import { deleteBook, getBook, getContent, getSetting, listBooks, requestPersistence, saveBook, setSetting } from './storage/db';
 import { createEngine } from './tts';
 import {
-  NEURAL_VOICES, isNeural, neuralVoiceId, neuralVoiceName, sortVoices,
+  NEURAL_VOICES, isLatam, isNeural, neuralVoiceId, neuralVoiceName, sortVoices,
   type Engine, type NeuralStatus, type VoiceInfo,
 } from './tts/engine';
 import { coverColors, coverEl } from './ui/cover';
@@ -53,6 +53,8 @@ let charOffsets: number[] = [];
 let fileOffsets: number[] = [];
 let current = 0;
 let playing = false;
+/** Cuándo se pausó: al volver tras una pausa larga se retrocede una frase para retomar el hilo. */
+let pausedAt = 0;
 let buffering = false;
 let sleepLabel = '';
 let sleepEndsAt = 0;
@@ -803,8 +805,10 @@ function renderReader(force = false) {
     if (windowEnd < content.chunks.length - 1) frag.append(h('span', { class: 'more-hint', textContent: '• • •' }));
     reader.replaceChildren(frag);
   }
+  const marked = new Set((book?.bookmarks ?? []).map(m => m.chunk));
   reader.querySelectorAll<HTMLElement>('.c').forEach(el => {
     const i = Number(el.dataset.i);
+    el.classList.toggle('marked', marked.has(i));
     el.classList.toggle('now', i === current);
     el.classList.toggle('done', i < current);
   });
@@ -864,6 +868,9 @@ function updatePlayer() {
 
   $('rateLabel').textContent = `${+rate.toFixed(2)}×`;
   $('voiceLabel').textContent = voiceLabel();
+  const marked = markAt(current) >= 0;
+  $('btnMark').classList.toggle('on', marked);
+  $('btnMark').replaceChildren(iconEl(marked ? 'bookmarkOn' : 'bookmark', 22));
   $('sleepLabel').textContent = sleepLabel || 'Dormir';
   $('btnSleep').classList.toggle('on', !!sleepLabel);
   $<HTMLButtonElement>('btnPrevChapter').disabled = !tops.length;
@@ -910,6 +917,8 @@ async function togglePlay() {
     if (playing) await engine.pause();
     else {
       if (book.finished && current >= book.totalChunks - 1) { book.finished = false; await jump(0); }
+      if (pausedAt && Date.now() - pausedAt > 10 * 60_000 && current > 0) await jump(current - 1);
+      pausedAt = 0;
       if (!content?.audio && isNeural(voiceId) && !neural.installed) toast('La voz natural no está descargada; uso la del sistema.');
       await engine.play();
     }
@@ -1027,10 +1036,71 @@ window.addEventListener('popstate', async e => {
 });
 
 // Capítulos y páginas
-$('btnChapters').addEventListener('click', () => {
-  if (!content || !book) return;
-  const nodes: Node[] = [h('h3', { textContent: 'Contenido' })];
+$('btnChapters').addEventListener('click', () => openContents('chapters'));
+$('btnMark').addEventListener('click', () => addBookmark());
 
+function markAt(index: number): number {
+  return (book?.bookmarks ?? []).findIndex(m => Math.abs(m.chunk - index) <= 0);
+}
+
+function addBookmark() {
+  if (!book || !content) return;
+  haptic();
+  const marks = (book.bookmarks ??= []);
+  const existing = markAt(current);
+  if (existing >= 0) { openContents('marks'); return; }
+  marks.push({ chunk: current, at: Date.now() });
+  marks.sort((x, y) => x.chunk - y.chunk);
+  void saveBook(book);
+  updatePlayer();
+  renderReader();
+  toast('Marcador guardado');
+}
+
+function chapterSummary(): Node | null {
+  if (!content || !book) return null;
+  const tops = topSections();
+  const total = timeAt(content.chunks.length);
+  const left = Math.max(0, total - timeAt(current)) / rate;
+  const boxes: Node[] = [];
+  if (tops.length) {
+    const before = tops.filter(s => s.chunk <= current);
+    const cur = before[before.length - 1];
+    const nextStart = tops.find(s => s.chunk > current)?.chunk ?? content.chunks.length;
+    const startT = timeAt(cur ? cur.chunk : 0);
+    const len = Math.max(1, timeAt(nextStart) - startT);
+    const pct = Math.min(100, ((timeAt(current) - startT) / len) * 100);
+    const chLeft = Math.max(0, timeAt(nextStart) - timeAt(current)) / rate;
+    boxes.push(h('div', {},
+      h('b', { textContent: `${Math.max(1, before.length)} de ${tops.length}` }),
+      h('span', { textContent: `Capítulo · quedan ${humanDuration(chLeft)}` }),
+      h('div', { class: 'ch-bar' }, h('i', { style: `width:${pct.toFixed(1)}%` } as never)),
+    ));
+  }
+  const pctBook = (timeAt(current) / Math.max(1, total)) * 100;
+  boxes.push(h('div', {},
+    h('b', { textContent: `${Math.round(pctBook)}%` }),
+    h('span', { textContent: `Libro · quedan ${humanDuration(left)}` }),
+    h('div', { class: 'ch-bar' }, h('i', { style: `width:${pctBook.toFixed(1)}%` } as never)),
+  ));
+  return h('div', { class: 'ch-summary' }, ...boxes);
+}
+
+function openContents(tab: 'chapters' | 'marks') {
+  if (!content || !book) return;
+  const body = h('div', {});
+  const marksCount = book.bookmarks?.length ?? 0;
+  const tabs = h('div', { class: 'seg sheet-tabs', role: 'tablist' },
+    btn(tab === 'chapters' ? 'on' : '', ['Capítulos'], () => openContents('chapters')),
+    btn(tab === 'marks' ? 'on' : '', [marksCount ? `Marcadores · ${marksCount}` : 'Marcadores'], () => openContents('marks')),
+  );
+  if (tab === 'chapters') fillChapters(body); else fillMarks(body);
+  openSheet(h('h3', { textContent: book.title }), chapterSummary() ?? h('div', {}), tabs, body);
+  if (tab === 'chapters') setTimeout(() => body.querySelector('.active')?.scrollIntoView({ block: 'center' }), 60);
+}
+
+function fillChapters(body: HTMLElement) {
+  if (!content || !book) return;
   if (content.pageStarts.length) {
     const input = h('input', { type: 'number', min: '1', max: String(book.pageCount), placeholder: `Ir a la página (1–${book.pageCount})`, inputMode: 'numeric' });
     const go = btn('btn primary', ['Ir'], () => {
@@ -1039,32 +1109,85 @@ $('btnChapters').addEventListener('click', () => {
       else toast(`Escribe una página entre 1 y ${book!.pageCount}`);
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
-    nodes.push(h('div', { class: 'row', style: 'margin-top:.6rem' } as never, input, go));
+    body.append(h('div', { class: 'row', style: 'margin-top:.6rem' } as never, input, go));
   }
+  if (!content.sections.length) {
+    body.append(h('p', { class: 'hint', textContent: 'Este documento no trae índice de capítulos. Puedes saltar por página, buscar una palabra o poner marcadores.' }));
+    return;
+  }
+  const cur = sectionAt(current);
+  const list = h('ul', { class: 'list' });
+  let n = 0;
+  content.sections.forEach((s, idx) => {
+    const nextStart = content!.sections[idx + 1]?.chunk ?? content!.chunks.length;
+    const mins = Math.max(1, Math.round((timeAt(nextStart) - timeAt(s.chunk)) / rate / 60));
+    const meta = content!.pageStarts.length ? `pág. ${pageAt(s.chunk)}` : `${mins} min`;
+    const played = nextStart <= current;
+    const b = btn(`item level-${s.level}${s === cur ? ' active' : ''}${played ? ' played' : ''}`, [
+      s.level === 0 ? h('span', { class: 'ch-num', textContent: String(++n) }) : null,
+      h('span', { class: 'grow', textContent: s.title }),
+      played ? iconEl('check', 18) : h('span', { class: 'meta', textContent: meta }),
+    ], () => { closeSheet(); void jump(s.chunk); });
+    list.append(h('li', {}, b));
+  });
+  body.append(list);
+}
 
-  if (content.sections.length) {
-    const cur = sectionAt(current);
-    const list = h('ul', { class: 'list' });
-    let n = 0;
-    content.sections.forEach((s, idx) => {
-      const nextStart = content!.sections[idx + 1]?.chunk ?? content!.chunks.length;
-      const mins = Math.max(1, Math.round((timeAt(nextStart) - timeAt(s.chunk)) / rate / 60));
-      const meta = content!.pageStarts.length ? `pág. ${pageAt(s.chunk)}` : `${mins} min`;
-      const played = nextStart <= current;
-      const b = btn(`item level-${s.level}${s === cur ? ' active' : ''}${played ? ' played' : ''}`, [
-        s.level === 0 ? h('span', { class: 'ch-num', textContent: String(++n) }) : null,
-        h('span', { class: 'grow', textContent: s.title }),
-        played ? iconEl('check', 18) : h('span', { class: 'meta', textContent: meta }),
-      ], () => { closeSheet(); void jump(s.chunk); });
-      list.append(h('li', {}, b));
-    });
-    nodes.push(list);
-    setTimeout(() => list.querySelector('.active')?.scrollIntoView({ block: 'center' }), 60);
-  } else {
-    nodes.push(h('p', { class: 'hint', textContent: 'Este documento no trae índice de capítulos. Puedes saltar por página o buscar una palabra.' }));
+function fillMarks(body: HTMLElement) {
+  if (!content || !book) return;
+  const marks = book.bookmarks ?? [];
+  const addBtn = markAt(current) < 0
+    ? btn('btn ghost block', [iconEl('bookmark', 18), 'Marcar este punto'], () => { addBookmark(); openContents('marks'); })
+    : null;
+  if (!marks.length) {
+    body.append(h('div', { class: 'empty-mini' }, iconEl('bookmark', 30),
+      h('p', { textContent: 'Toca el marcador arriba del reproductor para guardar una parte que te guste y volver a ella cuando quieras.' })));
+    if (addBtn) body.append(addBtn);
+    return;
   }
-  openSheet(...nodes);
-});
+  if (addBtn) body.append(h('div', { style: 'margin:.2rem 0 .5rem' } as never, addBtn));
+  const list = h('ul', { class: 'list' });
+  marks.forEach((m, i) => {
+    const sec = sectionAt(m.chunk);
+    const where = content!.pageStarts.length ? `pág. ${pageAt(m.chunk)}` : clock(timeAt(m.chunk) / rate);
+    const text = content!.chunks[m.chunk] ?? '';
+    const go = btn(`item${m.chunk === current ? ' active' : ''}`, [
+      h('span', { class: 'grow' },
+        h('span', { class: 'mark-time', textContent: `${where}${sec ? ' · ' + sec.title : ''}` }),
+        m.note ? h('span', { class: 'mark-note', textContent: m.note }) : null,
+        h('span', { class: 'mark-text', textContent: text }),
+      ),
+    ], () => { closeSheet(); void jump(m.chunk); });
+    const note = btn('icon-btn', [iconEl('text', 20)], () => {
+      const area = h('textarea', { rows: 3, placeholder: 'Por qué te gustó esta parte…', value: m.note ?? '' } as never) as HTMLTextAreaElement;
+      area.className = 'note-area';
+      openSheet(
+        h('h3', { textContent: 'Nota del marcador' }),
+        h('p', { class: 'hint', textContent: text.slice(0, 140) + (text.length > 140 ? '…' : '') }),
+        area,
+        h('div', { style: 'height:.7rem' } as never),
+        btn('btn primary block', ['Guardar'], () => {
+          m.note = area.value.trim() || undefined;
+          void saveBook(book!);
+          openContents('marks');
+        }),
+      );
+      setTimeout(() => area.focus(), 120);
+    });
+    note.setAttribute('aria-label', 'Escribir nota');
+    const del = btn('icon-btn', [iconEl('trash', 20)], () => {
+      marks.splice(i, 1);
+      void saveBook(book!);
+      updatePlayer();
+      renderReader();
+      toast('Marcador borrado');
+      openContents('marks');
+    });
+    del.setAttribute('aria-label', 'Borrar marcador');
+    list.append(h('li', { class: 'mark-item' }, go, note, del));
+  });
+  body.append(list);
+}
 
 // Velocidad
 function openRateSheet() {
@@ -1183,7 +1306,7 @@ function buildVoiceSheet(): Node[] {
   const sys = h('div', { class: 'list' });
   sys.append(voiceRow('__system_default__', 'Automática', 'La voz en español del sistema', 'A', AVATAR_S, 'Hola, así sueno leyendo tus documentos.'));
   for (const v of systemVoices.slice(0, 12)) {
-    sys.append(voiceRow(v.id, v.name, `${v.quality >= 80 ? 'Alta calidad' : v.quality >= 60 ? 'Calidad media' : 'Básica'}${v.network ? ' · requiere internet' : ''}`,
+    sys.append(voiceRow(v.id, v.name, `${isLatam(v) ? 'Acento latino · ' : ''}${v.quality >= 80 ? 'Alta calidad' : v.quality >= 60 ? 'Calidad media' : 'Básica'}${v.network ? ' · requiere internet' : ''}`,
       v.name.replace(/^Español\s*/, '')[0] ?? 'V', AVATAR_S, 'Hola, así sueno leyendo tus documentos.'));
   }
   nodes.push(sys);
@@ -1305,7 +1428,7 @@ function attachEngine() {
       tickListening(playing);
       playing = e.playing;
       tickListening(playing);
-      if (!playing) buffering = false;
+      if (!playing) { buffering = false; pausedAt = Date.now(); }
       if (e.reason === 'ended') { toast('Terminaste el libro'); if (book) { book.finished = true; void saveBook(book); } }
       else if (e.reason === 'sleep') { toast('Pausado por el temporizador'); sleepLabel = ''; }
       else if (e.reason === 'focus') toast('Pausado: otra app está usando el audio');
