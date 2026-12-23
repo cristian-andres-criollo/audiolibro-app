@@ -562,6 +562,21 @@ def trim(wav: np.ndarray, sr: int) -> np.ndarray:
     return out
 
 
+def level(wav: np.ndarray, sr: int, target_db: float = -20.0) -> np.ndarray:
+    """Deja todas las frases con el mismo volumen (algunas salen más bajitas o más fuertes que otras)."""
+    if len(wav) < sr // 10:
+        return wav
+    frame = int(sr * 0.05)
+    n = len(wav) // frame
+    rms = np.sqrt(np.mean(wav[: n * frame].reshape(n, frame) ** 2, axis=1))
+    voiced = rms[rms > max(1e-4, float(np.max(rms)) * 0.1)]
+    if not len(voiced):
+        return wav
+    now_db = 20 * math.log10(float(np.sqrt(np.mean(voiced ** 2))) + 1e-9)
+    gain = 10 ** (max(-9.0, min(9.0, target_db - now_db)) / 20)
+    return (wav * gain).astype(np.float32)
+
+
 def synth_chunk(tts, text: str, seed: int) -> np.ndarray:
     """Genera un trozo y lo repite si sale demasiado corto o largo (señal de que la voz se enredó)."""
     expected = max(0.6, len(text) / 14.5)
@@ -573,7 +588,8 @@ def synth_chunk(tts, text: str, seed: int) -> np.ndarray:
         err = abs(math.log(max(ratio, 1e-3)))
         if err < best_err:
             best, best_err = wav, err
-        if 0.45 <= ratio <= 2.0 and dur < 38:
+        # Las frases muy cortas (un nombre, «—¿Qué?») suelen salir algo más largas: se les da margen.
+        if 0.45 <= ratio and dur <= 2.0 * expected + 1.5 and dur < 38:
             break
         print(f"   · reintento (duración {dur:.1f} s, esperaba ~{expected:.1f} s)")
     return best
@@ -679,8 +695,9 @@ def build(args) -> None:
         print("Prueba:", text)
         speech = to_speech(text)
         wav = synth_chunk(tts, speech, 1234)
-        sf.write(work / "prueba.wav", wav, sr)
-        print(f"Listo: {work / 'prueba.wav'}")
+        out = work / f"prueba_{args.modelo}.wav"
+        sf.write(out, level(wav, sr), sr)
+        print(f"Listo: {out}")
         return
 
     total_chars = sum(len(chunks[i].speech) for g in selected for i in range(*groups[g]))
@@ -702,6 +719,7 @@ def build(args) -> None:
                 wav = synth_chunk(tts, c.speech, int(key[:6], 16))
                 sf.write(cf, np.clip(wav, -1, 1), sr, format="FLAC", subtype="PCM_16")
             done_chars += len(c.speech)
+            wav = level(wav, sr)
             start = pos
             pieces.append(wav)
             pos += len(wav)
@@ -717,9 +735,13 @@ def build(args) -> None:
                       end="", flush=True)
         audio = np.concatenate(pieces) if pieces else np.zeros(1, dtype=np.float32)
         peak = float(np.max(np.abs(audio))) or 1.0
-        audio = (audio / peak * 0.95).astype(np.float32)
+        if peak > 0.99:  # las frases ya vienen niveladas; solo se evita que algo recorte
+            audio = audio / peak * 0.99
+        audio = audio.astype(np.float32)
         name = f"audio/{gi + 1:03d}.mp3"
-        ffmpeg("-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", "64k",
+        ffmpeg("-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0",
+               "-af", "highpass=f=70,acompressor=threshold=-24dB:ratio=2:attack=15:release=250,alimiter=limit=0.93",
+               "-ar", str(sr), "-c:a", "libmp3lame", "-b:a", "80k",
                str(work / name), data=audio.tobytes())
         files.append({"name": name, "duration": round(len(audio) / sr, 3)})
     print()

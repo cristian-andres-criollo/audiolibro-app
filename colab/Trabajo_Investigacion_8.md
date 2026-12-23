@@ -103,3 +103,10 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     tocar el `.zip` → Abrir con → Audiolibro. Se descartó por ahora la sincronización automática con Drive
     (pide credenciales OAuth en Google Cloud).
   - **Pendiente**: generar el resto del libro en L4 (`3-9` o vacío, que junta todo sin volver a generar lo que está en caché).
+- **2026-12-23 (nube)**: mejoras de sonido en el generador (sin probar aún con el modelo real):
+  - `level()`: cada frase se nivela a −20 dBFS (±9 dB máx.) antes de unirlas, para que no haya frases más bajitas.
+  - Al codificar: `highpass=70 Hz` (quita retumbe), compresor suave 2:1 y limitador; MP3 a 80 kbps.
+    Ya no se normaliza por el pico más alto. La duración de los MP3 sigue igual que en el manifest.
+  - Frases cortas: se acepta `dur <= 2*esperado + 1.5 s` (menos reintentos en nombres sueltos).
+  - La muestra ahora se guarda como `prueba_v3.wav` / `prueba_latam.wav` (ya no se pisan).
+  - Ojo: lo ya guardado en la caché FLAC sigue sirviendo (la clave no cambió); el nivelado se aplica al unir.

@@ -169,7 +169,7 @@ AJUSTES = ["--modelo", modelo, "--exageracion", str(expresividad), "--cfg", str(
 prueba = ["--prueba", texto_de_prueba] if texto_de_prueba.strip() else ["--prueba"]
 if correr(BASE + AJUSTES + prueba) == 0:
     import glob
-    ultima = max(glob.glob(SALIDA + "/*/prueba.wav"), key=os.path.getmtime)
+    ultima = max(glob.glob(SALIDA + "/*/prueba_*.wav"), key=os.path.getmtime)
     display(Audio(filename=ultima))
 """, title=True),
     md("## 5. Generar el audiolibro"),
