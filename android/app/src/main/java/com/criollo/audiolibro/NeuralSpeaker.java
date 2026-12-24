@@ -12,6 +12,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts;
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig;
 
 import java.io.File;
 import java.util.HashMap;
@@ -53,6 +54,9 @@ final class NeuralSpeaker {
     private int sid = 0;
     private float speed = 1f;
     private int steps = 6;
+    /** Modelo pedido (supertonic-3 o una voz Piper latina) y el que está cargado. */
+    private String model = VoiceModels.SUPERTONIC;
+    private String loadedModel = null;
     private int playIndex = 0;
     private int genIndex = 0;
     private volatile int session = 0;
@@ -73,13 +77,14 @@ final class NeuralSpeaker {
     }
 
     /** Empieza a leer desde 'from'. Reemplaza cualquier lectura anterior. */
-    void start(String[] chunks, int from, int sid, float speed, int steps, String tag) {
+    void start(String[] chunks, int from, String model, int sid, float speed, int steps, String tag) {
         ensureThreads();
         flushTrack();
         synchronized (lock) {
             this.session++;
             this.chunks = chunks;
             this.tag = tag;
+            this.model = model == null ? VoiceModels.SUPERTONIC : model;
             this.sid = sid;
             this.speed = speed;
             this.steps = steps;
@@ -123,8 +128,8 @@ final class NeuralSpeaker {
         // El modelo se libera en el hilo generador al salir.
     }
 
-    boolean isModelInstalled() {
-        return VoiceModels.isInstalled(ctx, VoiceModels.SUPERTONIC);
+    boolean isModelInstalled(String model) {
+        return VoiceModels.isInstalled(ctx, model == null ? VoiceModels.SUPERTONIC : model);
     }
 
     private void ensureThreads() {
@@ -142,41 +147,57 @@ final class NeuralSpeaker {
 
     // ───────────────────────── generación ─────────────────────────
 
-    private boolean loadModel() {
-        if (tts != null) {
+    private boolean loadModel(String wanted) {
+        if (tts != null && wanted.equals(loadedModel)) {
             return true;
         }
-        File d = VoiceModels.dir(ctx, VoiceModels.SUPERTONIC);
-        if (!VoiceModels.isInstalled(ctx, VoiceModels.SUPERTONIC)) {
-            cb.onError("La voz neuronal no está descargada.");
+        if (tts != null) {
+            tts.release();
+            tts = null;
+            loadedModel = null;
+        }
+        File d = VoiceModels.dir(ctx, wanted);
+        if (!VoiceModels.isInstalled(ctx, wanted)) {
+            cb.onError("Esa voz no está descargada.");
             return false;
         }
         try {
-            OfflineTtsSupertonicModelConfig st = new OfflineTtsSupertonicModelConfig();
-            st.setDurationPredictor(new File(d, "duration_predictor.int8.onnx").getAbsolutePath());
-            st.setTextEncoder(new File(d, "text_encoder.int8.onnx").getAbsolutePath());
-            st.setVectorEstimator(new File(d, "vector_estimator.int8.onnx").getAbsolutePath());
-            st.setVocoder(new File(d, "vocoder.int8.onnx").getAbsolutePath());
-            st.setTtsJson(new File(d, "tts.json").getAbsolutePath());
-            st.setUnicodeIndexer(new File(d, "unicode_indexer.bin").getAbsolutePath());
-            st.setVoiceStyle(new File(d, "voice.bin").getAbsolutePath());
-
-            OfflineTtsModelConfig model = new OfflineTtsModelConfig();
-            model.setSupertonic(st);
-            model.setNumThreads(Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() - 2)));
-            model.setProvider("cpu");
+            OfflineTtsModelConfig modelCfg = new OfflineTtsModelConfig();
+            if (VoiceModels.isPiper(wanted)) {
+                OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig();
+                vits.setModel(new File(d, VoiceModels.piperOnnx(wanted)).getAbsolutePath());
+                vits.setTokens(new File(d, "tokens.txt").getAbsolutePath());
+                vits.setNoiseScale(0.667f);
+                vits.setNoiseScaleW(0.8f);
+                vits.setLengthScale(1.0f);
+                modelCfg.setVits(vits);
+            } else {
+                OfflineTtsSupertonicModelConfig st = new OfflineTtsSupertonicModelConfig();
+                st.setDurationPredictor(new File(d, "duration_predictor.int8.onnx").getAbsolutePath());
+                st.setTextEncoder(new File(d, "text_encoder.int8.onnx").getAbsolutePath());
+                st.setVectorEstimator(new File(d, "vector_estimator.int8.onnx").getAbsolutePath());
+                st.setVocoder(new File(d, "vocoder.int8.onnx").getAbsolutePath());
+                st.setTtsJson(new File(d, "tts.json").getAbsolutePath());
+                st.setUnicodeIndexer(new File(d, "unicode_indexer.bin").getAbsolutePath());
+                st.setVoiceStyle(new File(d, "voice.bin").getAbsolutePath());
+                modelCfg.setSupertonic(st);
+            }
+            modelCfg.setNumThreads(Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() - 2)));
+            modelCfg.setProvider("cpu");
 
             OfflineTtsConfig config = new OfflineTtsConfig();
-            config.setModel(model);
+            config.setModel(modelCfg);
 
             long t = System.currentTimeMillis();
             tts = new OfflineTts(null, config);
             sampleRate = tts.sampleRate();
-            Log.i(TAG, "Modelo cargado en " + (System.currentTimeMillis() - t) + " ms, " + sampleRate + " Hz");
+            loadedModel = wanted;
+            Log.i(TAG, "Modelo " + wanted + " cargado en " + (System.currentTimeMillis() - t) + " ms, " + sampleRate + " Hz");
             return true;
         } catch (Throwable e) {
             Log.e(TAG, "No se pudo cargar la voz", e);
             tts = null;
+            loadedModel = null;
             cb.onError("No se pudo cargar la voz neuronal: " + e.getMessage());
             return false;
         }
@@ -190,6 +211,7 @@ final class NeuralSpeaker {
             int mySid;
             float mySpeed;
             int mySteps;
+            String myModel;
             synchronized (lock) {
                 while (alive && (!running || genIndex >= chunks.length || genIndex - playIndex >= AHEAD)) {
                     try {
@@ -209,9 +231,10 @@ final class NeuralSpeaker {
                 mySid = sid;
                 mySpeed = speed;
                 mySteps = steps;
+                myModel = model;
             }
 
-            if (!loadModel()) {
+            if (!loadModel(myModel)) {
                 synchronized (lock) {
                     running = false;
                 }
@@ -220,7 +243,7 @@ final class NeuralSpeaker {
 
             float[] audio;
             try {
-                audio = generate(text, mySid, mySpeed, mySteps);
+                audio = generate(text, myModel, mySid, mySpeed, mySteps);
             } catch (Throwable e) {
                 Log.e(TAG, "Error generando el fragmento " + idx, e);
                 audio = new float[0];
@@ -240,10 +263,21 @@ final class NeuralSpeaker {
         }
     }
 
-    private float[] generate(String text, int sid, float speed, int steps) {
+    private float[] generate(String text, String which, int sid, float speed, int steps) {
         String clean = text == null ? "" : text.trim();
         if (clean.isEmpty()) {
             return new float[0];
+        }
+        if (VoiceModels.isPiper(which)) {
+            // Piper: la app convierte el texto en fonemas (sherpa-onnx 2.x ya no trae espeak).
+            String ipa = SpanishG2P.toIpa(clean);
+            if (ipa.isEmpty()) return new float[0];
+            int[] cps = ipa.codePoints().toArray();
+            GenerationConfig pg = new GenerationConfig();
+            pg.setSid(0);
+            pg.setSpeed(speed);
+            pg.setPhonemeCodepoints(new int[][] { cps });
+            return tts.generateWithConfig(clean, pg).getSamples();
         }
         GenerationConfig gc = new GenerationConfig();
         gc.setSid(sid);
@@ -410,7 +444,7 @@ final class NeuralSpeaker {
     }
 
     /** Reproduce una muestra corta (para elegir voz) sin tocar la lectura. */
-    void preview(String text, int sid, float speed, int steps) {
-        start(new String[]{text}, 0, sid, speed, steps, "muestra");
+    void preview(String text, String model, int sid, float speed, int steps) {
+        start(new String[]{text}, 0, model, sid, speed, steps, "muestra");
     }
 }

@@ -46,10 +46,22 @@ export const NEURAL_VOICES: { sid: number; name: string; gender: 'F' | 'M' }[] =
   { sid: 9, name: 'Tomás', gender: 'M' },
 ];
 export const NEURAL_MODEL = 'supertonic-3';
-export const neuralVoiceId = (sid: number) => `neural:${NEURAL_MODEL}:${sid}`;
+
+/** Voces Piper con acento mexicano: cada una es un modelo aparte (~64 MB). */
+export const LATAM_VOICES: { model: string; name: string; gender: 'F' | 'M'; sizeMb: number }[] = [
+  { model: 'piper-es-mx-claude', name: 'Clara', gender: 'F', sizeMb: 64 },
+  { model: 'piper-es-mx-ald', name: 'Aldo', gender: 'M', sizeMb: 64 },
+];
+
+export const neuralVoiceId = (sid: number, model = NEURAL_MODEL) => `neural:${model}:${sid}`;
 export const isNeural = (id: string | null) => !!id && id.startsWith('neural:');
+/** Modelo de una voz "neural:<modelo>:<sid>". */
+export const voiceModel = (id: string | null) => (isNeural(id) ? id!.split(':')[1] : null);
 export function neuralVoiceName(id: string | null): string | null {
   if (!isNeural(id)) return null;
+  const model = voiceModel(id);
+  const latam = LATAM_VOICES.find(v => v.model === model);
+  if (latam) return latam.name;
   const sid = Number(id!.split(':').pop());
   return NEURAL_VOICES.find(v => v.sid === sid)?.name ?? null;
 }
@@ -79,10 +91,10 @@ export interface Engine {
   state(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openVoiceSettings?(): Promise<void>;
   /** Voz neuronal sin internet (solo en la app de Android). */
-  neuralStatus(): Promise<NeuralStatus>;
-  downloadNeural(): Promise<void>;
+  neuralStatus(model?: string): Promise<NeuralStatus>;
+  downloadNeural(model?: string): Promise<void>;
   cancelDownload(): Promise<void>;
-  deleteNeural(): Promise<void>;
+  deleteNeural(model?: string): Promise<void>;
   preview(voiceId: string | null, text: string): Promise<void>;
   setQuality(steps: number): Promise<void>;
   on(listener: (e: EngineEvent) => void): void;

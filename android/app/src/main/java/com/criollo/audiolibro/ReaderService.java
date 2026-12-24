@@ -92,6 +92,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     private NeuralSpeaker neural;
     private boolean useNeural = false;
     private int neuralSid = 0;
+    private String neuralModel = VoiceModels.SUPERTONIC;
     private int neuralSteps = 6;
     static final String NEURAL_PREFIX = "neural:";
 
@@ -269,15 +270,22 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         });
     }
 
+    /** "neural:piper-es-mx-ald:0" → "piper-es-mx-ald". */
+    static String modelOf(String voice) {
+        String[] p = voice.split(":");
+        return p.length >= 3 ? p[1] : VoiceModels.SUPERTONIC;
+    }
+
+    static int sidOf(String voice) {
+        try { return Integer.parseInt(voice.substring(voice.lastIndexOf(':') + 1)); } catch (NumberFormatException e) { return 0; }
+    }
+
     /** "neural:supertonic-3:4" → voz neuronal 4; cualquier otro nombre → voz del sistema. */
     private void parseVoice(@Nullable String voice) {
         if (voice != null && voice.startsWith(NEURAL_PREFIX)) {
             useNeural = true;
-            try {
-                neuralSid = Integer.parseInt(voice.substring(voice.lastIndexOf(':') + 1));
-            } catch (NumberFormatException e) {
-                neuralSid = 0;
-            }
+            neuralModel = modelOf(voice);
+            neuralSid = sidOf(voice);
             voiceName = null;
         } else {
             useNeural = false;
@@ -336,7 +344,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         if (useNeural) {
             generation++;
             if (ttsReady) tts.stop();
-            neural.start(chunks, start, neuralSid, rate, neuralSteps, String.valueOf(generation));
+            neural.start(chunks, start, neuralModel, neuralSid, rate, neuralSteps, String.valueOf(generation));
             return;
         }
         neural.stop();
@@ -538,9 +546,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         generation++;
         if (voice != null && voice.startsWith(NEURAL_PREFIX)) {
             if (ttsReady) tts.stop();
-            int sid = 0;
-            try { sid = Integer.parseInt(voice.substring(voice.lastIndexOf(':') + 1)); } catch (NumberFormatException ignored) { }
-            neural.preview(text, sid, rate, neuralSteps);
+            neural.preview(text, modelOf(voice), sidOf(voice), rate, neuralSteps);
             return;
         }
         neural.stop();

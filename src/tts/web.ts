@@ -232,18 +232,19 @@ export class WebEngine implements Engine {
   // Con ?demo-voces en la URL se simulan las voces naturales para probar la interfaz en el PC.
   private demo = !!import.meta.env.VITE_DEMO_VOCES || new URLSearchParams(location.search).has('demo-voces');
 
-  async neuralStatus(): Promise<NeuralStatus> {
-    if (this.demo) return { available: true, installed: localStorage.getItem('demo-voces') === '1', downloading: false, sizeBytes: 123 * 1048576 };
+  async neuralStatus(model = 'supertonic-3'): Promise<NeuralStatus> {
+    const size = (model === 'supertonic-3' ? 123 : 64) * 1048576;
+    if (this.demo) return { available: true, installed: localStorage.getItem(`demo-voces:${model}`) === '1', downloading: false, sizeBytes: size };
     return { available: false, installed: false, downloading: false, sizeBytes: 0 };
   }
-  async downloadNeural() {
+  async downloadNeural(model = 'supertonic-3') {
     if (!this.demo) throw new Error('Las voces neuronales solo están en la app de Android.');
-    const total = 123 * 1048576;
+    const total = (model === 'supertonic-3' ? 123 : 64) * 1048576;
     for (let d = 0; d <= total; d += total / 10) {
       this.emit({ type: 'download', done: d, total });
       await new Promise(r => setTimeout(r, 120));
     }
-    localStorage.setItem('demo-voces', '1');
+    localStorage.setItem(`demo-voces:${model}`, '1');
   }
   async cancelDownload() {}
   async setNowPlaying(o: NowPlaying) {
@@ -253,7 +254,7 @@ export class WebEngine implements Engine {
       artwork: o.art ? [{ src: `data:image/png;base64,${o.art}`, sizes: '512x512', type: 'image/png' }] : [],
     });
   }
-  async deleteNeural() { localStorage.removeItem('demo-voces'); }
+  async deleteNeural(model = 'supertonic-3') { localStorage.removeItem(`demo-voces:${model}`); }
   async setQuality() {}
 
   async preview(voiceId: string | null, text: string) {

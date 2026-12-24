@@ -8,7 +8,7 @@ import { audioSources, copyAudioFromZip, deleteAudio, saveAudioFile } from './st
 import { deleteBook, exportAll, getBook, getContent, getSetting, importAll, listBooks, requestPersistence, saveBook, setSetting, type Backup } from './storage/db';
 import { createEngine } from './tts';
 import {
-  NEURAL_VOICES, isLatam, isNeural, neuralVoiceId, neuralVoiceName, sortVoices,
+  LATAM_VOICES, NEURAL_MODEL, NEURAL_VOICES, isLatam, isNeural, neuralVoiceId, neuralVoiceName, sortVoices, voiceModel,
   type Engine, type NeuralStatus, type VoiceInfo,
 } from './tts/engine';
 import { coverColors, coverEl } from './ui/cover';
@@ -39,6 +39,20 @@ let readerSize = 1.2;
 let readerFont: 'serif' | 'sans' = 'serif';
 let neural: NeuralStatus = { available: false, installed: false, downloading: false, sizeBytes: 0 };
 let dlProgress = 0;
+/** Estado de cada voz latina (Piper) y cuál se está descargando. */
+let latam: Record<string, NeuralStatus> = {};
+let dlModel = NEURAL_MODEL;
+
+async function refreshModels() {
+  neural = await engine.neuralStatus().catch(() => neural);
+  if (!neural.available) return;
+  for (const v of LATAM_VOICES) latam[v.model] = await engine.neuralStatus(v.model).catch(() => latam[v.model]);
+}
+
+function modelInstalled(model: string | null) {
+  if (!model || model === NEURAL_MODEL) return neural.installed;
+  return !!latam[model]?.installed;
+}
 let bannerDismissed = false;
 
 let tab: Tab = 'home';
@@ -230,17 +244,18 @@ function openCloneSheet() {
 /** Aviso para descargar la voz natural (solo en Android, si aún no está). */
 function renderBanner() {
   const el = $('voiceBanner');
-  const show = neural.available && !neural.installed && !bannerDismissed && books.length > 0;
+  const show = neural.available && !neural.installed && !LATAM_VOICES.some(v => latam[v.model]?.installed) && !bannerDismissed && books.length > 0;
   el.hidden = !show;
   if (!show) return;
   el.className = 'banner';
-  const mb = Math.round(neural.sizeBytes / 1048576);
+  const first = LATAM_VOICES[0];
+  const busy = anyDownloading();
   el.replaceChildren(
     h('div', { class: 'banner-top' }, h('span', { class: 'banner-ic' }, iconEl('sparkle', 24)),
-      h('div', {}, h('h3', { textContent: 'Activa la voz natural' }),
-        h('p', { textContent: `10 voces que suenan humanas, sin internet. Se descarga una vez (${mb} MB).` }))),
-    neural.downloading ? downloadProgressEl() : h('div', { class: 'row' },
-      btn('btn primary sm', [iconEl('download', 18), 'Descargar'], () => startDownload()),
+      h('div', {}, h('h3', { textContent: 'Activa la voz latina' }),
+        h('p', { textContent: `Voz natural con acento latino que lee sin internet. Se descarga una vez (${first.sizeMb} MB).` }))),
+    busy ? downloadProgressEl() : h('div', { class: 'row' },
+      btn('btn primary sm', [iconEl('download', 18), 'Descargar'], () => void startLatamDownload(first.model)),
       btn('btn ghost sm', ['Ahora no'], () => { bannerDismissed = true; void setSetting('bannerDismissed', true); renderBanner(); }),
     ),
   );
@@ -259,7 +274,8 @@ function downloadProgressEl() {
 }
 
 function dlText() {
-  const mb = (neural.sizeBytes * dlProgress) / 1048576;
+  const size = dlModel === NEURAL_MODEL ? neural.sizeBytes : (latam[dlModel]?.sizeBytes ?? 64 * 1048576);
+  const mb = (size * dlProgress) / 1048576;
   return dlProgress >= 0.999 ? 'Instalando…' : `Descargando… ${Math.round(dlProgress * 100)}% (${Math.round(mb)} MB)`;
 }
 
@@ -268,9 +284,48 @@ function updateDownloadUI() {
   document.querySelectorAll<HTMLElement>('[data-dl-text]').forEach(el => { el.textContent = dlText(); });
 }
 
+function anyDownloading() {
+  return neural.downloading || Object.values(latam).some(v => v?.downloading);
+}
+
+async function startLatamDownload(model: string) {
+  if (anyDownloading()) return toast('Espera a que termine la otra descarga.');
+  const st = latam[model] ?? { available: true, installed: false, downloading: false, sizeBytes: 64 * 1048576 };
+  latam[model] = { ...st, downloading: true };
+  dlModel = model;
+  dlProgress = 0;
+  renderBanner();
+  refreshVoiceSheet();
+  try {
+    await engine.downloadNeural(model);
+    latam[model] = await engine.neuralStatus(model);
+    await chooseVoice(neuralVoiceId(0, model), false);
+    toast(`Voz ${neuralVoiceName(neuralVoiceId(0, model))} lista: acento latino, sin internet.`, 4500);
+  } catch (err) {
+    latam[model] = await engine.neuralStatus(model).catch(() => ({ ...st, downloading: false }));
+    toast((err as Error).message || 'No se pudo descargar la voz.');
+  } finally {
+    if (latam[model]) latam[model].downloading = false;
+    renderBanner();
+    refreshVoiceSheet();
+    if (tab === 'settings') void renderSettings();
+  }
+}
+
+async function removeLatam(model: string) {
+  const name = LATAM_VOICES.find(v => v.model === model)?.name ?? 'esta voz';
+  if (!confirm(`¿Borrar la voz ${name} del celular?`)) return;
+  await engine.deleteNeural(model);
+  latam[model] = await engine.neuralStatus(model).catch(() => latam[model]);
+  if (voiceModel(voiceId) === model) await chooseVoice(null, false);
+  refreshVoiceSheet();
+  if (tab === 'settings') void renderSettings();
+}
+
 async function startDownload() {
-  if (neural.downloading) return;
+  if (anyDownloading()) return;
   neural.downloading = true;
+  dlModel = NEURAL_MODEL;
   dlProgress = 0;
   renderBanner();
   refreshVoiceSheet();
@@ -852,7 +907,7 @@ async function openBook(id: string, opts: { fromHistory?: boolean; show?: boolea
 
 /** La voz guardada, salvo que sea neuronal y ya no esté descargada. */
 function usableVoice(): string | null {
-  if (isNeural(voiceId) && !neural.installed) return null;
+  if (isNeural(voiceId) && !modelInstalled(voiceModel(voiceId))) return null;
   return voiceId;
 }
 
@@ -1047,7 +1102,7 @@ async function togglePlay() {
       if (book.finished && current >= book.totalChunks - 1) { book.finished = false; await jump(0); }
       if (pausedAt && Date.now() - pausedAt > 10 * 60_000 && current > 0) await jump(current - 1);
       pausedAt = 0;
-      if (!content?.audio && isNeural(voiceId) && !neural.installed) toast('La voz natural no está descargada; uso la del sistema.');
+      if (!content?.audio && isNeural(voiceId) && !modelInstalled(voiceModel(voiceId))) toast('La voz natural no está descargada; uso la del sistema.');
       await engine.play();
     }
   } catch (err) {
@@ -1425,11 +1480,34 @@ function buildVoiceSheet(): Node[] {
   const nodes: Node[] = [h('h3', { textContent: 'Voz' })];
 
   if (neural.available) {
+    nodes.push(h('h4', { textContent: 'Acento latino · sin internet' }));
+    const list = h('div', { class: 'list' });
+    for (const v of LATAM_VOICES) {
+      const st = latam[v.model];
+      const id = neuralVoiceId(0, v.model);
+      const sample = `Hola, soy ${v.name}. Leo tus libros con acento latino, sin internet.`;
+      if (st?.installed) {
+        const row = voiceRow(id, v.name, `${v.gender === 'F' ? 'Mujer' : 'Hombre'} · México · natural`, v.name[0], v.gender === 'F' ? AVATAR_F : AVATAR_M, sample);
+        row.append(btn('icon-btn', [iconEl('trash', 18)], e => { e.stopPropagation(); void removeLatam(v.model); }, `Borrar a ${v.name}`));
+        list.append(row);
+      } else if (st?.downloading) {
+        list.append(h('div', { class: 'dl-card' }, h('p', { textContent: `${v.name} · ${v.gender === 'F' ? 'mujer' : 'hombre'}, acento mexicano` }), downloadProgressEl()));
+      } else {
+        const avatar = h('span', { class: 'voice-avatar', textContent: v.name[0] });
+        avatar.style.background = v.gender === 'F' ? AVATAR_F : AVATAR_M;
+        list.append(h('div', { class: 'voice-row' }, avatar,
+          h('span', { class: 'grow' }, h('strong', { textContent: v.name }), h('span', { textContent: `${v.gender === 'F' ? 'Mujer' : 'Hombre'} · México · ${v.sizeMb} MB` })),
+          btn('btn primary sm', [iconEl('download', 16), 'Bajar'], () => void startLatamDownload(v.model)),
+        ));
+      }
+    }
+    nodes.push(list, h('p', { class: 'hint', textContent: 'Suenan latinas de verdad (seseo, sin la “z” de España). Cada voz se descarga una vez y funciona sin internet.' }));
+
     nodes.push(h('h4', { textContent: 'Voces naturales · sin internet' }));
     if (!neural.installed) {
       const mb = Math.round(neural.sizeBytes / 1048576);
       nodes.push(h('div', { class: 'dl-card' },
-        h('p', { textContent: `10 voces neuronales que suenan humanas. Se generan dentro de tu celular, sin internet y gratis. Se descargan una sola vez (${mb} MB, mejor con wifi).` }),
+        h('p', { textContent: `10 voces neuronales más expresivas (acento neutro) que suenan humanas. Se generan dentro de tu celular, sin internet y gratis. Se descargan una sola vez (${mb} MB, mejor con wifi).` }),
         neural.downloading ? downloadProgressEl() : btn('btn primary block', [iconEl('download', 18), 'Descargar voces naturales'], () => startDownload()),
       ));
     } else {
@@ -1478,7 +1556,7 @@ function refreshVoiceSheet() {
 
 async function openVoiceSheet() {
   systemVoices = sortVoices(await engine.voices().catch(() => []));
-  neural = await engine.neuralStatus().catch(() => neural);
+  await refreshModels();
   openSheet(...buildVoiceSheet());
   sheetKind = 'voice';
 }
@@ -1643,7 +1721,7 @@ async function start() {
     return;
   }
   attachEngine();
-  neural = await engine.neuralStatus().catch(() => neural);
+  await refreshModels();
   if (neural.installed) await engine.setQuality(quality);
 
   const st = await engine.state();

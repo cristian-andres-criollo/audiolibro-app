@@ -194,14 +194,17 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
 
     private final AtomicBoolean downloadCancelled = new AtomicBoolean(false);
     private volatile boolean downloading = false;
+    private volatile String downloadingModel = null;
 
     @PluginMethod
     public void getNeuralStatus(PluginCall call) {
+        String model = call.getString("model", VoiceModels.SUPERTONIC);
+        if (VoiceModels.url(model) == null) model = VoiceModels.SUPERTONIC;
         JSObject r = new JSObject();
-        r.put("model", VoiceModels.SUPERTONIC);
-        r.put("installed", VoiceModels.isInstalled(getContext(), VoiceModels.SUPERTONIC));
-        r.put("downloading", downloading);
-        r.put("sizeBytes", VoiceModels.SUPERTONIC_BYTES);
+        r.put("model", model);
+        r.put("installed", VoiceModels.isInstalled(getContext(), model));
+        r.put("downloading", downloading && model.equals(downloadingModel));
+        r.put("sizeBytes", VoiceModels.bytes(model));
         call.resolve(r);
     }
 
@@ -214,6 +217,7 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         downloading = true;
         downloadCancelled.set(false);
         final String model = call.getString("model", VoiceModels.SUPERTONIC);
+        downloadingModel = model;
         new Thread(() -> {
             try {
                 VoiceModels.download(getContext(), model, (done, total) -> {

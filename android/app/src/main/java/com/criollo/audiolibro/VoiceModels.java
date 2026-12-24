@@ -40,6 +40,36 @@ final class VoiceModels {
     };
     static final long SUPERTONIC_BYTES = 123L * 1024 * 1024;
 
+    /** Voces Piper con acento mexicano (VITS). La app les pasa los fonemas (SpanishG2P), así que basta el .onnx y tokens.txt. */
+    static final String PIPER_CLAUDE = "piper-es-mx-claude";
+    static final String PIPER_ALD = "piper-es-mx-ald";
+    private static final String TTS_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/";
+
+    static boolean isPiper(String model) {
+        return PIPER_CLAUDE.equals(model) || PIPER_ALD.equals(model);
+    }
+
+    /** Nombre del archivo .onnx dentro de la carpeta del modelo. */
+    static String piperOnnx(String model) {
+        return PIPER_CLAUDE.equals(model) ? "es_MX-claude-high.onnx" : "es_MX-ald-medium.onnx";
+    }
+
+    static String url(String model) {
+        if (SUPERTONIC.equals(model)) return SUPERTONIC_URL;
+        if (PIPER_CLAUDE.equals(model)) return TTS_BASE + "vits-piper-es_MX-claude-high.tar.bz2";
+        if (PIPER_ALD.equals(model)) return TTS_BASE + "vits-piper-es_MX-ald-medium.tar.bz2";
+        return null;
+    }
+
+    static String[] files(String model) {
+        if (isPiper(model)) return new String[] { piperOnnx(model), "tokens.txt" };
+        return SUPERTONIC_FILES;
+    }
+
+    static long bytes(String model) {
+        return isPiper(model) ? 64L * 1024 * 1024 : SUPERTONIC_BYTES;
+    }
+
     interface Progress {
         void onProgress(long done, long total);
     }
@@ -52,7 +82,7 @@ final class VoiceModels {
 
     static boolean isInstalled(Context ctx, String model) {
         File d = dir(ctx, model);
-        for (String f : SUPERTONIC_FILES) {
+        for (String f : files(model)) {
             if (!new File(d, f).isFile()) {
                 return false;
             }
@@ -77,9 +107,11 @@ final class VoiceModels {
 
     /** Descarga y descomprime el modelo. Bloquea: llamar desde un hilo de fondo. */
     static void download(Context ctx, String model, Progress progress, AtomicBoolean cancelled) throws IOException {
-        if (!SUPERTONIC.equals(model)) {
+        String source = url(model);
+        if (source == null) {
             throw new IOException("Modelo desconocido: " + model);
         }
+        String[] wantedFiles = files(model);
         File finalDir = dir(ctx, model);
         File tmpDir = new File(finalDir.getParentFile(), model + ".tmp");
         deleteRecursive(tmpDir);
@@ -87,10 +119,10 @@ final class VoiceModels {
             throw new IOException("No se pudo crear la carpeta de voces");
         }
 
-        HttpURLConnection conn = open(SUPERTONIC_URL);
+        HttpURLConnection conn = open(source);
         long total = conn.getContentLengthLong();
         if (total <= 0) {
-            total = SUPERTONIC_BYTES;
+            total = bytes(model);
         }
         final long totalBytes = total;
         final long[] read = {0};
@@ -136,7 +168,7 @@ final class VoiceModels {
                 }
                 String name = new File(entry.getName()).getName();
                 boolean wanted = false;
-                for (String f : SUPERTONIC_FILES) {
+                for (String f : wantedFiles) {
                     if (f.equals(name)) {
                         wanted = true;
                         break;
@@ -156,7 +188,7 @@ final class VoiceModels {
             conn.disconnect();
         }
 
-        for (String f : SUPERTONIC_FILES) {
+        for (String f : wantedFiles) {
             if (!new File(tmpDir, f).isFile()) {
                 deleteRecursive(tmpDir);
                 throw new IOException("La descarga quedó incompleta (falta " + f + ")");

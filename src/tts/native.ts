@@ -1,5 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { Engine, EngineEvent, LoadOptions, NeuralStatus, NowPlaying, VoiceInfo } from './engine';
+import { NEURAL_MODEL, type Engine, type EngineEvent, type LoadOptions, type NeuralStatus, type NowPlaying, type VoiceInfo } from './engine';
 
 interface NativeVoice {
   name: string;
@@ -27,7 +27,7 @@ interface ReaderPlugin {
   getState(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openTtsSettings(): Promise<void>;
   setNowPlaying(o: NowPlaying): Promise<void>;
-  getNeuralStatus(): Promise<{ installed: boolean; downloading: boolean; sizeBytes: number }>;
+  getNeuralStatus(o?: { model: string }): Promise<{ installed: boolean; downloading: boolean; sizeBytes: number }>;
   downloadVoice(o: { model: string }): Promise<void>;
   cancelDownload(): Promise<void>;
   deleteVoice(o: { model: string }): Promise<void>;
@@ -126,14 +126,14 @@ export class NativeEngine implements Engine {
   setStopAt(index: number) { return Reader.setStopAt({ index }); }
   state() { return Reader.getState(); }
   openVoiceSettings() { return Reader.openTtsSettings(); }
-  async neuralStatus(): Promise<NeuralStatus> {
-    const s = await Reader.getNeuralStatus();
+  async neuralStatus(model = NEURAL_MODEL): Promise<NeuralStatus> {
+    const s = await Reader.getNeuralStatus({ model });
     return { available: true, ...s };
   }
-  downloadNeural() { return Reader.downloadVoice({ model: 'supertonic-3' }); }
+  downloadNeural(model = NEURAL_MODEL) { return Reader.downloadVoice({ model }); }
   cancelDownload() { return Reader.cancelDownload(); }
   setNowPlaying(o: NowPlaying) { return Reader.setNowPlaying(o).catch(() => undefined); }
-  deleteNeural() { return Reader.deleteVoice({ model: 'supertonic-3' }); }
+  deleteNeural(model = NEURAL_MODEL) { return Reader.deleteVoice({ model }); }
   preview(voice: string | null, text: string) { return Reader.preview({ voice, text }); }
   setQuality(steps: number) { return Reader.setNeuralQuality({ steps }); }
 }
