@@ -7,7 +7,7 @@ import type { OcrFn } from './index';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-interface Line {
+export interface Line {
   text: string;
   y: number;
   fontSize: number;
@@ -226,63 +226,7 @@ export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn, ocr:
     if (i % 5 === 0) await new Promise(r => setTimeout(r, 0));
   }
 
-  const cleaned = stripHeadersFooters(pages);
-  const allLines = cleaned.flat();
-  const bodySize = median(allLines.map(l => l.fontSize));
-  const bodyLen = median(allLines.filter(l => Math.abs(l.fontSize - bodySize) < 0.5).map(l => l.text.length));
-
-  const chunks: string[] = [];
-  const pageStarts: number[] = [];
-  const headingSections: Section[] = [];
-  let carry = ''; // párrafo que continúa en la página siguiente
-
-  const pushParagraph = (text: string) => {
-    for (const c of chunkParagraph(text)) chunks.push(c);
-  };
-
-  cleaned.forEach((lines, pageIdx) => {
-    const paras = linesToParagraphs(lines, bodySize, bodyLen);
-    let startMarked = false;
-    const markStart = () => {
-      if (!startMarked) { pageStarts[pageIdx] = chunks.length; startMarked = true; }
-    };
-
-    paras.forEach((p, idx) => {
-      if (p.heading) {
-        if (carry) { pushParagraph(carry); carry = ''; }
-        markStart();
-        if (HEADING_WORDS.test(p.text) || p.text.length < 80) {
-          headingSections.push({ title: p.text, chunk: chunks.length, level: 0 });
-        }
-        chunks.push(ENDS_SENTENCE.test(p.text) ? p.text : p.text + '.');
-        return;
-      }
-      let text = p.text;
-      if (carry) {
-        // Si el párrafo anterior no terminó la oración, continúa aquí.
-        const joinHyphen = /[\p{L}]-$/u.test(carry) && /^\p{Ll}/u.test(text);
-        text = joinHyphen ? carry.slice(0, -1) + text : carry + ' ' + text;
-        carry = '';
-      } else {
-        markStart();
-      }
-      const isLast = idx === paras.length - 1;
-      if (isLast && !ENDS_SENTENCE.test(text)) {
-        carry = text; // se completa en la página siguiente
-      } else {
-        markStart();
-        pushParagraph(text);
-      }
-    });
-    if (!startMarked) pageStarts[pageIdx] = chunks.length;
-  });
-  if (carry) pushParagraph(carry);
-
-  // Páginas vacías apuntan al siguiente contenido disponible.
-  for (let i = 0; i < pageCount; i++) {
-    if (pageStarts[i] === undefined) pageStarts[i] = chunks.length;
-    pageStarts[i] = Math.min(pageStarts[i], Math.max(0, chunks.length - 1));
-  }
+  const { chunks, pageStarts, headingSections } = assemblePages(pages, pageCount);
 
   let sections = await resolveOutline(doc, pageStarts);
   if (!sections.length) sections = dedupeSections(headingSections);
@@ -343,6 +287,73 @@ async function ocrPage(page: pdfjs.PDFPageProxy, ocr: OcrFn): Promise<Line[]> {
   return out;
 }
 
+/**
+ * Une las líneas de todas las páginas en frases para leer: quita encabezados y números de página,
+ * arma párrafos (también los que siguen en la página siguiente) y detecta títulos.
+ * Lo usan el PDF y las fotos de páginas.
+ */
+export function assemblePages(pages: Line[][], pageCount = pages.length) {
+  const cleaned = stripHeadersFooters(pages);
+  const allLines = cleaned.flat();
+  const bodySize = median(allLines.map(l => l.fontSize));
+  const bodyLen = median(allLines.filter(l => Math.abs(l.fontSize - bodySize) < 0.5).map(l => l.text.length));
+
+  const chunks: string[] = [];
+  const pageStarts: number[] = [];
+  const headingSections: Section[] = [];
+  let carry = ''; // párrafo que continúa en la página siguiente
+
+  const pushParagraph = (text: string) => {
+    for (const c of chunkParagraph(text)) chunks.push(c);
+  };
+
+  cleaned.forEach((lines, pageIdx) => {
+    const paras = linesToParagraphs(lines, bodySize, bodyLen);
+    let startMarked = false;
+    const markStart = () => {
+      if (!startMarked) { pageStarts[pageIdx] = chunks.length; startMarked = true; }
+    };
+
+    paras.forEach((p, idx) => {
+      if (p.heading) {
+        if (carry) { pushParagraph(carry); carry = ''; }
+        markStart();
+        if (HEADING_WORDS.test(p.text) || p.text.length < 80) {
+          headingSections.push({ title: p.text, chunk: chunks.length, level: 0 });
+        }
+        chunks.push(ENDS_SENTENCE.test(p.text) ? p.text : p.text + '.');
+        return;
+      }
+      let text = p.text;
+      if (carry) {
+        // Si el párrafo anterior no terminó la oración, continúa aquí.
+        const joinHyphen = /[\p{L}]-$/u.test(carry) && /^\p{Ll}/u.test(text);
+        text = joinHyphen ? carry.slice(0, -1) + text : carry + ' ' + text;
+        carry = '';
+      } else {
+        markStart();
+      }
+      const isLast = idx === paras.length - 1;
+      if (isLast && !ENDS_SENTENCE.test(text)) {
+        carry = text; // se completa en la página siguiente
+      } else {
+        markStart();
+        pushParagraph(text);
+      }
+    });
+    if (!startMarked) pageStarts[pageIdx] = chunks.length;
+  });
+  if (carry) pushParagraph(carry);
+
+  // Páginas vacías apuntan al siguiente contenido disponible.
+  for (let i = 0; i < pageCount; i++) {
+    if (pageStarts[i] === undefined) pageStarts[i] = chunks.length;
+    pageStarts[i] = Math.min(pageStarts[i], Math.max(0, chunks.length - 1));
+  }
+
+  return { chunks, pageStarts, headingSections };
+}
+
 /** La primera página como portada. */
 async function renderCover(doc: pdfjs.PDFDocumentProxy): Promise<string> {
   const page = await doc.getPage(1);
@@ -360,7 +371,7 @@ async function renderCover(doc: pdfjs.PDFDocumentProxy): Promise<string> {
   return canvasToThumb(canvas, canvas.width, canvas.height);
 }
 
-function dedupeSections(list: Section[]): Section[] {
+export function dedupeSections(list: Section[]): Section[] {
   const out: Section[] = [];
   for (const s of list) {
     const last = out[out.length - 1];

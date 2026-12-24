@@ -47,6 +47,7 @@ interface ReaderPlugin {
   clearColabCache(): Promise<void>;
   addListener(event: 'colabPrefetch', cb: (d: { done: number; total: number; finished?: boolean; failed?: number; cancelled?: boolean }) => void): Promise<PluginListenerHandle>;
   forgetPosition(o: { bookId: string; index: number }): Promise<void>;
+  fetchUrl(o: { url: string }): Promise<{ html: string; url: string; type: string }>;
   ocr(o: { image: string }): Promise<{ lines: { text: string; top: number; height: number }[]; width: number }>;
   copyIncomingAudio(o: { src: string; path: string; start: number; length: number }): Promise<void>;
   addListener(event: 'incomingFile', cb: (d: IncomingFile) => void): Promise<PluginListenerHandle>;
@@ -55,7 +56,7 @@ interface ReaderPlugin {
 }
 
 /** Archivo que llegó de otra app con «Abrir con Audiolibro» (copiado por el plugin a la caché). */
-export interface IncomingFile { path?: string; name?: string; type?: string | null; error?: string }
+export interface IncomingFile { path?: string; name?: string; type?: string | null; error?: string; text?: string; images?: string[] }
 
 const Reader = registerPlugin<ReaderPlugin>('Reader');
 
@@ -69,6 +70,7 @@ export const incomingFiles = {
 };
 
 /** Menú «Compartir» de Android con un archivo. */
+export const fetchPage = (url: string) => Reader.fetchUrl({ url });
 export const ocrImage = (image: string) => Reader.ocr({ image });
 export const shareFile = (name: string, data: string, mime: string) => Reader.shareFile({ name, data, mime });
 

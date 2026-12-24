@@ -90,6 +90,60 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     private void handleIncoming(@Nullable Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
+        String mime = intent.getType();
+        // Un enlace o texto compartido (por ejemplo desde Chrome).
+        if (Intent.ACTION_SEND.equals(action) && mime != null && mime.startsWith("text/")
+                && intent.getParcelableExtra(Intent.EXTRA_STREAM) == null) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            intent.setAction(null);
+            if (text == null || text.trim().isEmpty()) return;
+            JSObject d = new JSObject();
+            d.put("text", text);
+            if (subject != null) d.put("name", subject);
+            notifyListeners("incomingFile", d, true);
+            return;
+        }
+        // Fotos de páginas: se copian todas y se reconocen con OCR.
+        if (mime != null && mime.startsWith("image/") && (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action))) {
+            final java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+            if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+                java.util.ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (list != null) uris.addAll(list);
+            } else {
+                Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (u != null) uris.add(u);
+            }
+            intent.setAction(null);
+            if (uris.isEmpty()) return;
+            getBridge().execute(() -> {
+                JSObject data = new JSObject();
+                try {
+                    ContentResolver cr = getContext().getContentResolver();
+                    File dir = new File(getContext().getCacheDir(), "fotos");
+                    deleteTree(dir);
+                    if (!dir.mkdirs()) throw new java.io.IOException("No se pudo crear " + dir);
+                    JSArray paths = new JSArray();
+                    int k = 0;
+                    for (Uri u : uris) {
+                        File out = new File(dir, String.format(java.util.Locale.ROOT, "pagina_%04d.jpg", ++k));
+                        try (InputStream in = cr.openInputStream(u); FileOutputStream o = new FileOutputStream(out)) {
+                            if (in == null) continue;
+                            byte[] buf = new byte[1 << 16];
+                            int n;
+                            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                        }
+                        paths.put(out.getAbsolutePath());
+                    }
+                    data.put("images", paths);
+                    data.put("name", "Fotos");
+                } catch (Exception e) {
+                    data.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+                }
+                notifyListeners("incomingFile", data, true);
+            });
+            return;
+        }
         Uri uri = null;
         if (Intent.ACTION_VIEW.equals(action)) uri = intent.getData();
         else if (Intent.ACTION_SEND.equals(action)) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -567,6 +621,56 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
             r.put("playing", s.isPlaying());
             call.resolve(r);
         });
+    }
+
+    /** Descarga una página web (sin las restricciones del navegador) para leer el artículo. */
+    @PluginMethod
+    public void fetchUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            call.reject("Enlace no válido");
+            return;
+        }
+        new Thread(() -> {
+            java.net.HttpURLConnection c = null;
+            try {
+                c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setInstanceFollowRedirects(true);
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Mobile Safari/537.36");
+                c.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.5");
+                int code = c.getResponseCode();
+                if (code >= 400) throw new java.io.IOException("la página respondió " + code);
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] b = new byte[65536];
+                    int n;
+                    while ((n = in.read(b)) > 0 && buf.size() < 8 * 1024 * 1024) buf.write(b, 0, n);
+                }
+                byte[] bytes = buf.toByteArray();
+                String ctype = c.getContentType() == null ? "" : c.getContentType();
+                String charset = null;
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("charset=([\\w-]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(ctype);
+                if (m.find()) charset = m.group(1);
+                if (charset == null) {
+                    String head = new String(bytes, 0, Math.min(bytes.length, 4096), java.nio.charset.StandardCharsets.ISO_8859_1);
+                    java.util.regex.Matcher mm = java.util.regex.Pattern.compile("<meta[^>]+charset=[\"']?([\\w-]+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(head);
+                    if (mm.find()) charset = mm.group(1);
+                }
+                java.nio.charset.Charset cs;
+                try { cs = java.nio.charset.Charset.forName(charset == null ? "UTF-8" : charset); } catch (Exception e) { cs = java.nio.charset.StandardCharsets.UTF_8; }
+                JSObject r = new JSObject();
+                r.put("html", new String(bytes, cs));
+                r.put("url", c.getURL().toString());
+                r.put("type", ctype);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("No pude abrir la página: " + e.getMessage());
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }, "pagina").start();
     }
 
     /** Dirección y clave del Colab con la voz clonada en vivo. */

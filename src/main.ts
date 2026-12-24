@@ -1,7 +1,7 @@
 import './styles.css';
 import { Capacitor } from '@capacitor/core';
-import type { BookContent, BookMeta, Section } from './types';
-import { detectFormat, extractFile, setOcr } from './extract';
+import type { BookContent, BookFormat, BookMeta, ExtractResult, Section } from './types';
+import { detectFormat, extractFile, getOcr, setOcr } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
 import { toSpeech } from './extract/chunk';
 import { audioSources, copyAudioFromZip, deleteAudio, saveAudioFile } from './storage/audio';
@@ -776,30 +776,124 @@ async function importFile(file: File, nativePath?: string) {
   const p = importProgress(file.name);
   try {
     const res = await extractFile(file, format, (done, total, text) => p.set(text, (done / total) * 100));
-    if (!res.chunks.length) throw new Error(res.warnings[0] ?? 'No encontré texto para leer en este archivo.');
-    const id = newId();
-    const title = res.title || file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-    const meta: BookMeta = {
-      id, title, format, fileName: file.name,
-      totalChunks: res.chunks.length,
-      totalChars: res.chunks.reduce((n, c) => n + c.length, 0),
-      pageCount: res.pageCount,
-      cover: res.cover || undefined,
-      addedAt: Date.now(), lastOpenedAt: Date.now(),
-      position: 0, finished: false,
-    };
-    await saveBook(meta, { id, chunks: res.chunks, sections: res.sections, pageStarts: res.pageStarts });
-    await requestPersistence();
-    p.done();
-    if (res.warnings.length) toast(res.warnings[0], 6000);
-    await refreshBooks();
-    await openBook(id);
+    await saveExtracted(res, file.name, format, p);
   } catch (err) {
     p.done();
     console.error(err);
     toast(`No pude abrir el archivo: ${(err as Error).message ?? err}`, 6000);
   }
 }
+
+/** Guarda en la biblioteca lo que sacó un extractor y lo abre. */
+async function saveExtracted(res: ExtractResult, fileName: string, format: BookFormat, p: { done(): void }, fallbackTitle?: string) {
+  if (!res.chunks.length) throw new Error(res.warnings[0] ?? 'No encontré texto para leer en este archivo.');
+  const id = newId();
+  const title = res.title || fallbackTitle || fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  const meta: BookMeta = {
+    id, title, format, fileName,
+    totalChunks: res.chunks.length,
+    totalChars: res.chunks.reduce((n, c) => n + c.length, 0),
+    pageCount: res.pageCount,
+    cover: res.cover || undefined,
+    addedAt: Date.now(), lastOpenedAt: Date.now(),
+    position: 0, finished: false,
+  };
+  await saveBook(meta, { id, chunks: res.chunks, sections: res.sections, pageStarts: res.pageStarts });
+  await requestPersistence();
+  p.done();
+  if (res.warnings.length) toast(res.warnings[0], 6000);
+  await refreshBooks();
+  await openBook(id);
+}
+
+/** Un artículo de internet: se descarga la página y se lee solo el texto principal. */
+async function importUrl(url: string) {
+  const p = importProgress(url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60));
+  try {
+    p.set('Descargando la página…', 20);
+    let html: string;
+    let finalUrl = url;
+    if (engine.kind === 'native') {
+      const { fetchPage } = await import('./tts/native');
+      const r = await fetchPage(url);
+      html = r.html;
+      finalUrl = r.url || url;
+    } else {
+      const r = await fetch(url).catch(() => { throw new Error('el navegador no deja descargar esa página; ábrela en la app de Android'); });
+      html = await r.text();
+    }
+    p.set('Sacando el texto…', 70);
+    const { extractArticle } = await import('./extract/web');
+    const res = extractArticle(html, finalUrl);
+    await saveExtracted(res, res.site || 'web', 'txt', p, res.site);
+  } catch (err) {
+    p.done();
+    toast(`No pude leer esa página: ${(err as Error).message ?? err}`, 6000);
+  }
+}
+
+/** Texto compartido o pegado: si trae un enlace se lee la página; si no, el texto mismo. */
+async function importText(text: string, name?: string) {
+  const { findUrl } = await import('./extract/web');
+  const url = findUrl(text);
+  if (url && text.trim().length < url.length + 200) return importUrl(url);
+  if (text.trim().length < 20) { toast('Ese texto es muy corto para leerlo.'); return; }
+  const firstLine = text.trim().split('\n')[0].slice(0, 60);
+  const file = new File([text], `${(name || firstLine || 'Texto').replace(/[\\/:*?"<>|]+/g, ' ').trim()}.txt`, { type: 'text/plain' });
+  await importFile(file);
+}
+
+/** Fotos de páginas de un libro en papel: OCR dentro del celular. */
+async function importPhotos(images: Blob[]) {
+  const ocr = getOcr();
+  if (!ocr) { toast('Leer fotos funciona en la app de Android.'); return; }
+  if (!images.length) return;
+  const p = importProgress(`${images.length} ${images.length === 1 ? 'foto' : 'fotos'}`);
+  try {
+    const { extractPhotos } = await import('./extract/photos');
+    const res = await extractPhotos(images, ocr, (done, total, text) => p.set(text, (done / total) * 100));
+    const title = prompt('¿Qué título le pongo?', res.chunks[0]?.slice(0, 50) ?? 'Fotos') || 'Fotos';
+    await saveExtracted({ ...res, title }, 'fotos', 'txt', p);
+  } catch (err) {
+    p.done();
+    toast(`No pude leer las fotos: ${(err as Error).message ?? err}`, 6000);
+  }
+}
+
+const photoInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true } as never) as HTMLInputElement;
+document.body.append(photoInput);
+photoInput.addEventListener('change', () => {
+  const files = Array.from(photoInput.files ?? []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  photoInput.value = '';
+  void importPhotos(files);
+});
+
+function openAddSheet() {
+  const item = (ic: IconName, label: string, sub: string, fn: () => void) =>
+    h('li', {}, btn('item', [iconEl(ic, 22), h('span', { class: 'grow' }, h('strong', { textContent: label }), h('small', { textContent: sub }))], () => { closeSheet(); fn(); }));
+  openSheet(
+    h('h3', { textContent: 'Agregar para escuchar' }),
+    h('ul', { class: 'list' },
+      item('books', 'Un archivo', 'PDF, EPUB, TXT o un audiolibro .zip', () => fileInput.click()),
+      item('external', 'Una página web', 'Un artículo o noticia: pega el enlace', () => {
+        const url = prompt('Pega el enlace de la página');
+        if (url?.trim()) void importText(url.trim());
+      }),
+      engine.kind === 'native' ? item('cover', 'Fotos de un libro en papel', 'Elige las fotos de las páginas, en orden', () => photoInput.click()) : null,
+      item('text', 'Pegar un texto', 'Lo que copiaste de otra app', async () => {
+        let t = '';
+        try { t = await navigator.clipboard.readText(); } catch { /* sin permiso */ }
+        if (!t.trim()) t = prompt('Pega aquí el texto') ?? '';
+        if (t.trim()) void importText(t);
+      }),
+    ),
+    h('p', { class: 'hint', textContent: 'También puedes compartir con Audiolibro desde Chrome (un enlace) o desde Galería (fotos).' }),
+  );
+}
+document.querySelectorAll<HTMLElement>('label.fab-sm[for="fileInput"]').forEach(el => el.addEventListener('click', e => {
+  e.preventDefault();
+  openAddSheet();
+}));
 
 /** Audiolibro grabado con la voz clonada (paquete .zip del cuaderno de Colab). */
 /** nativePath: ruta del .zip ya copiado por Android («Abrir con»): el audio se copia directo, sin base64. */
@@ -2022,6 +2116,16 @@ async function listenIncomingFiles() {
   let queue = Promise.resolve();
   await incomingFiles.listen(d => {
     queue = queue.then(async () => {
+      if (d.text) { await importText(d.text, d.name); return; }
+      if (d.images) {
+        try {
+          const blobs = await Promise.all(d.images.map(async p => (await fetch(Capacitor.convertFileSrc(p))).blob()));
+          await importPhotos(blobs);
+        } finally {
+          await incomingFiles.release().catch(() => {});
+        }
+        return;
+      }
       if (d.error || !d.path) {
         toast(`No pude recibir el archivo: ${d.error ?? 'llegó vacío'}`, 7000);
         return;

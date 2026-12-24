@@ -4,6 +4,7 @@ import type { BookFormat, ExtractResult, ProgressFn } from '../types';
 export type OcrFn = (jpegBase64: string) => Promise<{ lines: { text: string; top: number; height: number }[]; width: number }>;
 let ocr: OcrFn | null = null;
 export function setOcr(fn: OcrFn | null) { ocr = fn; }
+export function getOcr() { return ocr; }
 
 export function detectFormat(file: File): BookFormat | null {
   const name = file.name.toLowerCase();
