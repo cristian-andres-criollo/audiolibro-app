@@ -140,3 +140,20 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
   - La app pide 6 frases por adelantado, 3 a la vez, y si falla busca de nuevo la dirección en ntfy.
   - **Por probar en Colab real**: que el túnel abra, la latencia entre frases en T4 vs L4, y que Colab no corte la
     sesión con la pestaña abierta. La celda debe quedar corriendo (⏹ para parar).
+- **2026-12-24 (nube, 5)**: cambios para el cuaderno y **guía de prueba para la sesión local**.
+  - Nuevo `--voz-dialogos <muestra>` (generar y servidor): los párrafos de diálogo (raya, comillas) salen con otra voz.
+    Se guardan las dos «huellas» de Chatterbox (`model.conds`) y se cambia entre ellas por frase. Celda 4: campo
+    `voz_dialogos` = nombre de una voz guardada en `Audiolibros/voces`. La clave de caché de esas frases lleva `|v<hash>`.
+  - La app guarda en el celular lo que manda el Colab (hasta 2 GB) y puede «preparar sin internet» capítulos enteros
+    (3 pedidos a la vez a `/frase`).
+  - **PRUEBA PENDIENTE (sesión local, con Chrome y Colab Pro):**
+    1. Abrir el cuaderno desde GitHub (rama `fase-1-app-android`), GPU **L4**. Correr pasos 1 y 2 (voz guardada).
+    2. Paso 4 opcional (ajustes). Paso 6 con `codigo_app` = el que el dueño vea en la app (Ajustes → Voz de Colab en vivo;
+       pedírselo) y `copias = auto`.
+    3. Verificar en la salida: «Voz en vivo lista», la dirección `https://…trycloudflare.com#clave` y «La app la encuentra sola».
+    4. Desde el PC, con la clave: `curl -H "X-Clave: <clave>" <url>/estado` y
+       `curl -H "X-Clave: <clave>" -d '{"texto":"Hola, esta es una prueba."}' <url>/frase -o f.wav` → debe ser un WAV.
+       Medir el tiempo de 5 frases seguidas (`segundos_por_frase` en `/estado`). Anotarlo aquí para T4 y L4.
+    5. Pedir al dueño que en la app elija esa voz y escuche 2–3 min: ¿hay pausas entre frases? Si hay, probar `copias = 3`.
+    6. Dejarlo 30–60 min corriendo con la pestaña abierta y anotar si Colab corta la sesión.
+    7. Anotar aquí cualquier error (túnel que no abre, CUDA out of memory con 2–3 copias, etc.).
