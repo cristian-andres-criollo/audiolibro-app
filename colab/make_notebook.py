@@ -165,7 +165,11 @@ ritmo = 0.5  #@param {type:"slider", min:0.0, max:1.0, step:0.05}
 variacion = 0.8  #@param {type:"slider", min:0.4, max:1.2, step:0.05}
 texto_de_prueba = ""  #@param {type:"string"}
 #@markdown *(vacío = lee el comienzo del libro)*
+#@markdown **Diccionario**: cómo leer nombres raros, separados por `;`. Ejemplo: `Celes = Séles; Rio = Ríio`.
+diccionario = ""  #@param {type:"string"}
 AJUSTES = ["--modelo", modelo, "--exageracion", str(expresividad), "--cfg", str(ritmo), "--temperatura", str(variacion)]
+if diccionario.strip():
+    AJUSTES += ["--diccionario", diccionario]
 prueba = ["--prueba", texto_de_prueba] if texto_de_prueba.strip() else ["--prueba"]
 if correr(BASE + AJUSTES + prueba) == 0:
     import glob
@@ -179,9 +183,18 @@ if correr(BASE + AJUSTES + prueba) == 0:
 #@markdown En una GPU T4 gratis tarda más o menos lo mismo que dura el audio (un libro de 8 h ≈ 6 a 10 h).
 #@markdown Si se corta, ejecuta otra vez este paso: sigue donde iba.
 partes = ""  #@param {type:"string"}
-extra = ["--partes", partes] if partes.strip() else []
+#@markdown **Procesos en paralelo**: varias copias del modelo trabajando a la vez en la GPU. `auto` = 2 en T4, 3 en L4/A100.
+procesos = "auto"  #@param ["auto", "1", "2", "3"]
+if procesos == "auto":
+    mem = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                         capture_output=True, text=True).stdout.strip().split("\\n")[0]
+    ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    n = 1 if not mem else (2 if float(mem) < 20000 else 3)
+    procesos = str(max(1, min(n, int(ram // 5))))
+print("Procesos en paralelo:", procesos)
+extra = (["--partes", partes] if partes.strip() else []) + ["--procesos", procesos]
 if correr(BASE + AJUSTES + extra) == 0:
-    print("\\n📱 Ahora en el celular: Drive → Audiolibros → descarga el .zip → app Audiolibro → + → escógelo.")
+    print("\\n📱 En el celular: Drive → Audiolibros → toca el .zip → Abrir con → Audiolibro.")
 """, title=True),
     md("""
 ### Consejos
@@ -190,6 +203,8 @@ if correr(BASE + AJUSTES + extra) == 0:
 - **Habla muy rápido o atropellado**: baja *Fidelidad al ritmo* a 0.3.
 - **Suena plano**: sube *Expresividad* a 0.6–0.7.
 - **Se inventa palabras o repite**: baja *Variación* a 0.6. El programa ya repite solo las frases que salen raras.
+- **Nombres mal leídos**: escríbelos en *Diccionario* (paso 4), por ejemplo `Celes = Séles`.
+- **Más rápido**: usa GPU L4 y deja *Procesos en paralelo* en `auto`. Si sale «out of memory», pon `1`.
 - **Colab gratis** da varias horas de GPU al día. Para libros largos genera por partes (`1-5`, luego `6-10`…) y al final
   deja *partes* vacío: junta todo sin volver a generar lo que ya está.
 - Usa voces tuyas o de personas que te den permiso. Es para tu uso personal.

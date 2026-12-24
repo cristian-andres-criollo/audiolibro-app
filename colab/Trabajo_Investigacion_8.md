@@ -110,3 +110,11 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
   - Frases cortas: se acepta `dur <= 2*esperado + 1.5 s` (menos reintentos en nombres sueltos).
   - La muestra ahora se guarda como `prueba_v3.wav` / `prueba_latam.wav` (ya no se pisan).
   - Ojo: lo ya guardado en la caché FLAC sigue sirviendo (la clave no cambió); el nivelado se aplica al unir.
+- **2026-12-24 (nube)**: velocidad y pronunciación (probado solo con `--simular`; falta probar en GPU real):
+  - `--procesos N`: lanza N procesos hijos (`--trabajo k/N`), cada uno carga el modelo y genera su parte de las
+    frases que faltan en la caché; arrancan uno tras otro (cuando el anterior imprime `LISTO`). Luego el proceso
+    principal arma los MP3 desde la caché y genera él mismo lo que falte. El resultado es idéntico al secuencial.
+    La celda 5 tiene `procesos = auto` (2 en T4, 3 con ≥ 20 GB de VRAM, limitado por RAM/5 GB).
+    **Por verificar en Colab**: que no dé «CUDA out of memory» y cuánto acelera de verdad (se espera 1,5–1,8×).
+  - `--diccionario "Celes = Séles; Rio = Río"` (o archivo con una regla por línea): reemplaza palabras completas
+    antes de leer. Campo nuevo `diccionario` en la celda 4.

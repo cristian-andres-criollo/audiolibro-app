@@ -356,8 +356,34 @@ def _clock(m: re.Match) -> str:
     return f"{hs} en punto" if mi == 0 else f"{hs} y {num2words(mi, lang='es')}"
 
 
+LEXICON: list[tuple[re.Pattern, str]] = []
+
+
+def load_lexicon(spec: str) -> None:
+    """Diccionario de pronunciación: «Celes = Seles; Rio = Río» o un archivo con una regla por línea."""
+    LEXICON.clear()
+    if not spec.strip():
+        return
+    path = Path(spec)
+    text = path.read_text(encoding="utf-8") if len(spec) < 300 and path.is_file() else spec
+    for rule in re.split(r"[;\n]", text):
+        if "=" not in rule or rule.strip().startswith("#"):
+            continue
+        word, say = (x.strip() for x in rule.split("=", 1))
+        if word and say:
+            LEXICON.append((re.compile(rf"(?<!\w){re.escape(word)}(?!\w)", re.IGNORECASE), say))
+    if LEXICON:
+        print(f"Diccionario: {len(LEXICON)} palabra(s) con pronunciación propia.")
+
+
+def apply_lexicon(text: str) -> str:
+    for pat, say in LEXICON:
+        text = pat.sub(say, text)
+    return text
+
+
 def to_speech(text: str) -> str:
-    t = text
+    t = apply_lexicon(text)
     for rx, rep in ABBREVIATIONS:
         t = rx.sub(rep, t)
     t = re.sub(r"(\S+)\s+([IVXLCDM]{1,7})\b(?![.'’]?\w)", _roman, t)
@@ -653,6 +679,44 @@ def parse_range(spec: str, n: int) -> set[int]:
     return {i - 1 for i in sel if 1 <= i <= n}
 
 
+def run_workers(args, work: Path, needed: list[Path]) -> None:
+    """Varios procesos con el modelo en la misma GPU: mientras uno espera, otro calcula."""
+    missing = [p for p in needed if not p.exists()]
+    if not missing:
+        return
+    n = max(1, min(args.procesos, 4, len(missing)))
+    print(f"Generando {len(missing)} frases con {n} procesos en paralelo…")
+    base = [sys.executable, "-u", os.path.abspath(__file__)] + [a for a in sys.argv[1:] if a]
+    procs, logs = [], []
+    for k in range(n):
+        log = open(work / f"proceso_{k + 1}.log", "w")
+        p = subprocess.Popen(base + ["--trabajo", f"{k}/{n}"], stdout=log, stderr=subprocess.STDOUT)
+        procs.append(p)
+        logs.append(log)
+        # El siguiente arranca cuando este ya cargó el modelo (no se pelean la descarga ni la memoria).
+        t0 = time.time()
+        while p.poll() is None and time.time() - t0 < 900:
+            if "LISTO" in (work / f"proceso_{k + 1}.log").read_text(errors="replace"):
+                break
+            time.sleep(3)
+    t0, start_missing = time.time(), len(missing)
+    while any(p.poll() is None for p in procs):
+        time.sleep(10)
+        left = sum(1 for p in missing if not p.exists())
+        done = start_missing - left
+        el = time.time() - t0
+        eta = el / done * left if done else 0
+        print(f"\r  {done}/{start_missing} frases · faltan ~{eta / 60:4.0f} min   ", end="", flush=True)
+    print()
+    for k, (p, log) in enumerate(zip(procs, logs)):
+        log.close()
+        if not p.returncode:
+            (work / f"proceso_{k + 1}.log").unlink(missing_ok=True)
+        else:
+            tail = (work / f"proceso_{k + 1}.log").read_text(errors="replace")[-800:]
+            print(f"Aviso: el proceso {k + 1} se detuvo (código {p.returncode}). Lo que falte se genera aquí.\n{tail}")
+
+
 def build(args) -> None:
     import soundfile as sf
 
@@ -683,10 +747,18 @@ def build(args) -> None:
     cache = work / "cache"
     cache.mkdir(parents=True, exist_ok=True)
 
-    voice_wav = prepare_voice(Path(args.voz), work / "voz.wav")
+    voice_wav = work / "voz.wav" if args.trabajo else prepare_voice(Path(args.voz), work / "voz.wav")
     voice_hash = hashlib.sha1(voice_wav.read_bytes()).hexdigest()[:10]
-    tts = FakeTTS() if args.simular else ChatterboxVoice(args.modelo, voice_wav, args.exageracion, args.cfg, args.temperatura)
-    sr = tts.sr
+    _tts: list = []
+
+    def get_tts():
+        # El modelo se carga solo cuando hace falta (con varios procesos, lo cargan ellos).
+        if not _tts:
+            _tts.append(FakeTTS() if args.simular else
+                        ChatterboxVoice(args.modelo, voice_wav, args.exageracion, args.cfg, args.temperatura))
+        return _tts[0]
+
+    sr = SR
     key_base = f"{args.modelo}|{voice_hash}|{args.exageracion}|{args.cfg}|{args.temperatura}|{args.simular}"
 
     if args.prueba:
@@ -700,6 +772,31 @@ def build(args) -> None:
         print(f"Listo: {out}")
         return
 
+    def cache_file(c: Chunk) -> Path:
+        return cache / (hashlib.sha1(f"{key_base}|{c.speech}".encode()).hexdigest() + ".flac")
+
+    if args.trabajo:
+        # Proceso hijo: genera su parte de las frases que faltan y termina.
+        k, n = (int(x) for x in args.trabajo.split("/"))
+        todo = [i for g in sorted(selected) for i in range(*groups[g]) if not cache_file(chunks[i]).exists()]
+        mine = todo[k::n]
+        get_tts()
+        print("LISTO", flush=True)
+        for i in mine:
+            cf = cache_file(chunks[i])
+            if cf.exists():
+                continue
+            key = cf.stem
+            tts = get_tts()
+            wav = synth_chunk(tts, chunks[i].speech, int(key[:6], 16))
+            tmp = cf.with_suffix(f".{k}.tmp")
+            sf.write(tmp, np.clip(wav, -1, 1), tts.sr, format="FLAC", subtype="PCM_16")
+            os.replace(tmp, cf)
+        return
+
+    if args.procesos > 1:
+        run_workers(args, work, [cache_file(chunks[i]) for g in sorted(selected) for i in range(*groups[g])])
+
     total_chars = sum(len(chunks[i].speech) for g in selected for i in range(*groups[g]))
     done_chars, t0 = 0, time.time()
     files, timeline = [], {}
@@ -711,11 +808,12 @@ def build(args) -> None:
         pieces, pos = [], 0
         for i in range(a, b):
             c = chunks[i]
-            key = hashlib.sha1(f"{key_base}|{c.speech}".encode()).hexdigest()
-            cf = cache / f"{key}.flac"
+            cf = cache_file(c)
+            key = cf.stem
             if cf.exists():
                 wav = sf.read(cf, dtype="float32")[0]
             else:
+                tts = get_tts()
                 wav = synth_chunk(tts, c.speech, int(key[:6], 16))
                 sf.write(cf, np.clip(wav, -1, 1), sr, format="FLAC", subtype="PCM_16")
             done_chars += len(c.speech)
@@ -788,7 +886,12 @@ def main(argv=None):
     ap.add_argument("--temperatura", type=float, default=0.8)
     ap.add_argument("--conservar", action="store_true", help="no borra la caché al terminar")
     ap.add_argument("--simular", action="store_true", help="sin GPU: voz de prueba para revisar el armado")
-    build(ap.parse_args(argv))
+    ap.add_argument("--procesos", type=int, default=1, help="procesos con el modelo en paralelo (2 suele ir más rápido)")
+    ap.add_argument("--diccionario", default="", help="«Palabra = como se lee; …» o un archivo con una regla por línea")
+    ap.add_argument("--trabajo", default="", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    load_lexicon(args.diccionario)
+    build(args)
 
 
 if __name__ == "__main__":
