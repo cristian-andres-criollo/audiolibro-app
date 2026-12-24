@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import type { BookContent, BookFormat, BookMeta, ExtractResult, Section } from './types';
 import { detectFormat, extractFile, getOcr, setOcr } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
-import { toSpeech } from './extract/chunk';
+import { setLexicon, toSpeech, type PronRule } from './extract/chunk';
 import { audioSources, copyAudioFromZip, deleteAudio, saveAudioFile } from './storage/audio';
 import { deleteBook, exportAll, getBook, getContent, getSetting, importAll, listBooks, requestPersistence, saveBook, setSetting, type Backup } from './storage/db';
 import { createEngine } from './tts';
@@ -129,6 +129,65 @@ async function connectColabCode(code: string) {
   }
   colab = { ...c, voz: 'Voz clonada', ok: false, checkedAt: 0 };
   await findColab(true);
+}
+
+// ─────────── diccionario de pronunciación ───────────
+let pronRules: PronRule[] = [];
+
+/** Vuelve a mandar el libro al lector con el diccionario nuevo, sin perder la posición. */
+async function reloadSpeech() {
+  if (!book || !content || content.audio) return;
+  const was = playing;
+  if (was) await engine.pause();
+  await engine.load({ bookId: book.id, title: book.title, chunks: content.chunks.map(toSpeech), index: current, rate, voiceId: usableVoice() });
+  if (was) await togglePlay();
+}
+
+async function savePron(rules: PronRule[]) {
+  pronRules = rules;
+  setLexicon(rules);
+  await setSetting('lexicon', rules);
+  await reloadSpeech();
+}
+
+function openPronSheet() {
+  const from = h('input', { class: 'field', placeholder: 'Así se escribe (ej. Celes)', autocomplete: 'off' }) as HTMLInputElement;
+  const to = h('input', { class: 'field', placeholder: 'Así se lee (ej. Séles)', autocomplete: 'off' }) as HTMLInputElement;
+  const list = h('ul', { class: 'list' });
+  for (const [i, r] of pronRules.entries()) {
+    list.append(h('li', {}, h('div', { class: 'item' },
+      h('span', { class: 'grow' }, h('strong', { textContent: r.from }), h('small', { textContent: `se lee «${r.to}»` })),
+      btn('icon-btn', [iconEl('play', 18)], () => void engine.preview(usableVoice(), toSpeech(r.from)), `Escuchar ${r.from}`),
+      btn('icon-btn', [iconEl('trash', 18)], async () => {
+        await savePron(pronRules.filter((_, k) => k !== i));
+        openPronSheet();
+      }, `Borrar ${r.from}`),
+    )));
+  }
+  openSheet(
+    h('h3', { textContent: 'Pronunciación' }),
+    h('p', { class: 'hint', textContent: 'Para nombres raros, siglas o palabras en otro idioma. Se aplica en todos los libros, con cualquier voz (también la de Colab en vivo).' }),
+    pronRules.length ? list : h('p', { class: 'hint', textContent: 'Aún no hay reglas.' }),
+    h('h4', { textContent: 'Agregar' }),
+    from, to,
+    h('div', { class: 'row', style: 'gap:.5rem' } as never,
+      btn('btn ghost sm', [iconEl('play', 16), 'Probar'], () => {
+        if (to.value.trim()) void engine.preview(usableVoice(), to.value.trim());
+      }),
+      btn('btn primary sm', [iconEl('plus', 16), 'Guardar'], async () => {
+        const f = from.value.trim(), t = to.value.trim();
+        if (!f || !t) { toast('Escribe cómo se escribe y cómo se lee.'); return; }
+        await savePron([...pronRules.filter(r => r.from.toLowerCase() !== f.toLowerCase()), { from: f, to: t }]);
+        toast(`Ahora «${f}» se lee «${t}»`);
+        openPronSheet();
+      }),
+    ),
+    ...(pronRules.length ? [btn('link-btn', ['Copiar para el cuaderno de Colab (paso 4)'], async () => {
+      const txt = pronRules.map(r => `${r.from} = ${r.to}`).join('; ');
+      try { await navigator.clipboard.writeText(txt); toast('Copiado: pégalo en «Diccionario» del paso 4'); } catch { toast(txt, 8000); }
+    })] : []),
+  );
+  sheetKind = 'pron';
 }
 
 // ─────────── voz de Colab sin internet ───────────
@@ -1074,6 +1133,7 @@ async function renderSettings() {
     h('div', { class: 'group' },
       setting('voice', '#e0533d', 'Voz', 'La que lee tus documentos', voiceName, () => void openVoiceSheet()),
       setting('speed', '#d98a1c', 'Velocidad', 'Se aplica a todos los libros', `${+rate.toFixed(2)}×`, () => openRateSheet()),
+      setting('text', '#2f9e7a', 'Pronunciación', 'Cómo leer nombres raros y siglas', pronRules.length ? String(pronRules.length) : '', () => openPronSheet()),
     ),
     h('p', { class: 'group-title', textContent: 'Apariencia' }),
     h('div', { class: 'group' },
@@ -2063,6 +2123,8 @@ async function start() {
   quality = await getSetting('quality', 6);
   viewMode = await getSetting<'text' | 'cover'>('viewMode', 'cover');
   bannerDismissed = await getSetting('bannerDismissed', false);
+  pronRules = await getSetting<PronRule[]>('lexicon', []);
+  setLexicon(pronRules);
   colabTopic = await getSetting('colabTopic', '');
   if (!colabTopic) { colabTopic = randomTopic(); await setSetting('colabTopic', colabTopic); }
   colab = await getSetting<ColabConn | null>('colab', null);

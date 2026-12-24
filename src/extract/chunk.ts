@@ -121,8 +121,21 @@ function expandRoman(text: string): string {
 }
 
 /** Texto que se le pasa a la voz (lo que se ve no cambia). */
+export interface PronRule { from: string; to: string }
+let lexicon: [RegExp, string][] = [];
+
+/** Reglas «así se escribe → así se lee» del usuario (nombres raros, siglas…). Palabra completa, sin importar mayúsculas. */
+export function setLexicon(rules: PronRule[]) {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  lexicon = rules
+    .filter(r => r.from.trim() && r.to.trim())
+    .sort((a, b) => b.from.length - a.from.length)
+    .map(r => [new RegExp(`(?<![\\p{L}\\p{N}])${esc(r.from.trim())}(?![\\p{L}\\p{N}])`, 'giu'), r.to.trim()]);
+}
+
 export function toSpeech(text: string): string {
   let t = text;
+  for (const [re, rep] of lexicon) t = t.replace(re, rep);
   for (const [re, rep] of ABBREVIATIONS) t = t.replace(re, rep);
   t = expandRoman(t);
   return t
