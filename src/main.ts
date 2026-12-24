@@ -1,7 +1,7 @@
 import './styles.css';
 import { Capacitor } from '@capacitor/core';
 import type { BookContent, BookMeta, Section } from './types';
-import { detectFormat, extractFile } from './extract';
+import { detectFormat, extractFile, setOcr } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
 import { toSpeech } from './extract/chunk';
 import { audioSources, copyAudioFromZip, deleteAudio, saveAudioFile } from './storage/audio';
@@ -1721,6 +1721,12 @@ async function start() {
     return;
   }
   attachEngine();
+  if (engine.kind === 'native') {
+    const { ocrImage } = await import('./tts/native');
+    setOcr(ocrImage);
+  } else if (import.meta.env.VITE_TEST_OCR) {
+    (window as unknown as { __setOcr: typeof setOcr }).__setOcr = setOcr; // solo para pruebas automáticas
+  }
   await refreshModels();
   if (neural.installed) await engine.setQuality(quality);
 

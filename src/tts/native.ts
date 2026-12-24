@@ -39,6 +39,7 @@ interface ReaderPlugin {
   requestPermissions(): Promise<{ notifications: string }>;
   releaseIncoming(): Promise<void>;
   shareFile(o: { name: string; data: string; mime: string }): Promise<void>;
+  ocr(o: { image: string }): Promise<{ lines: { text: string; top: number; height: number }[]; width: number }>;
   copyIncomingAudio(o: { src: string; path: string; start: number; length: number }): Promise<void>;
   addListener(event: 'incomingFile', cb: (d: IncomingFile) => void): Promise<PluginListenerHandle>;
   addListener(event: 'progress', cb: (d: { bookId: string; index: number }) => void): Promise<PluginListenerHandle>;
@@ -60,6 +61,7 @@ export const incomingFiles = {
 };
 
 /** Menú «Compartir» de Android con un archivo. */
+export const ocrImage = (image: string) => Reader.ocr({ image });
 export const shareFile = (name: string, data: string, mime: string) => Reader.shareFile({ name, data, mime });
 
 /** Archivos de audio de los audiolibros grabados, guardados por el plugin en files/audiobooks. */

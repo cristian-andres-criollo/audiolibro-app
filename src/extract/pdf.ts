@@ -3,6 +3,7 @@ import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { ExtractResult, ProgressFn, Section } from '../types';
 import { chunkParagraph, tidy } from './chunk';
 import { canvasToThumb } from './thumb';
+import type { OcrFn } from './index';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -194,18 +195,34 @@ async function resolveOutline(
   return sections.sort((a, b) => a.chunk - b.chunk);
 }
 
-export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn): Promise<ExtractResult> {
+export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn, ocr: OcrFn | null = null): Promise<ExtractResult> {
   const task = pdfjs.getDocument({ data: new Uint8Array(data) });
   const doc = await task.promise;
   const pageCount = doc.numPages;
   const pages: Line[][] = [];
+  let ocrPages = 0;
+  let ocrFailed = false;
 
   for (let i = 1; i <= pageCount; i++) {
     const page = await doc.getPage(i);
     const content = await page.getTextContent();
-    pages.push(buildLines(content.items as unknown as TextItemLike[]));
+    let lines = buildLines(content.items as unknown as TextItemLike[]);
+    const chars = lines.reduce((n, l) => n + l.text.length, 0);
+    // Página escaneada (una foto sin texto): se lee con OCR si la app lo tiene.
+    if (chars < 25 && ocr && !ocrFailed) {
+      onProgress(i, pageCount, `Reconociendo texto de la página ${i} de ${pageCount} (escaneada)`);
+      try {
+        const found = await ocrPage(page, ocr);
+        if (found.length) { lines = found; ocrPages++; }
+      } catch (err) {
+        console.warn('OCR', err);
+        ocrFailed = true;
+      }
+    } else {
+      onProgress(i, pageCount, `Leyendo página ${i} de ${pageCount}`);
+    }
+    pages.push(lines);
     page.cleanup();
-    onProgress(i, pageCount, `Leyendo página ${i} de ${pageCount}`);
     if (i % 5 === 0) await new Promise(r => setTimeout(r, 0));
   }
 
@@ -277,10 +294,12 @@ export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn): Pro
 
   const warnings: string[] = [];
   const chars = chunks.reduce((n, c) => n + c.length, 0);
-  if (chars < pageCount * 40) {
+  if (ocrPages) {
+    warnings.push(`${ocrPages === pageCount ? 'Este PDF es escaneado' : `${ocrPages} páginas eran escaneadas`}: el texto se reconoció con OCR y puede tener algún error.`);
+  } else if (chars < pageCount * 40) {
     warnings.push(
       'Este PDF casi no tiene texto seleccionable: probablemente es escaneado (fotos de páginas). ' +
-        'Para leerlo hace falta OCR, que llega en una fase posterior.',
+        (ocr ? 'No se pudo reconocer su texto.' : 'Ábrelo en la app de Android, que reconoce el texto de páginas escaneadas (OCR).'),
     );
   }
 
@@ -293,6 +312,35 @@ export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn): Pro
     warnings,
     cover,
   };
+}
+
+/** Dibuja la página y le pasa la imagen al OCR. Devuelve líneas con el mismo formato que las del PDF. */
+async function ocrPage(page: pdfjs.PDFPageProxy, ocr: OcrFn): Promise<Line[]> {
+  const base = page.getViewport({ scale: 1 });
+  // ~1600 px de ancho: suficiente para letra de libro sin gastar mucha memoria.
+  const scale = Math.min(4, 1600 / base.width);
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [];
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+  const jpeg = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+  const drawnWidth = canvas.width;
+  canvas.width = canvas.height = 0;
+  const res = await ocr(jpeg);
+  const k = base.width / (res.width || drawnWidth);
+  const out: Line[] = [];
+  for (const l of res.lines) {
+    const t = tidy(l.text);
+    if (!t) continue;
+    // La caja de una línea mide ~1,2 veces el tamaño de letra. y se cuenta desde abajo, como en el PDF.
+    out.push({ text: t, y: base.height - l.top * k, fontSize: Math.round((l.height * k / 1.2) * 2) / 2 });
+  }
+  return out;
 }
 
 /** La primera página como portada. */

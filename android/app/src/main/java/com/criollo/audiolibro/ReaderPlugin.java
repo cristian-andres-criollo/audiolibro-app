@@ -414,6 +414,54 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         });
     }
 
+    private com.google.mlkit.vision.text.TextRecognizer recognizer;
+
+    /**
+     * Reconoce el texto de una imagen (página escaneada) con ML Kit, sin internet.
+     * Devuelve las líneas en orden de lectura, bloque por bloque, con su posición en píxeles.
+     */
+    @PluginMethod
+    public void ocr(PluginCall call) {
+        String data = call.getString("image");
+        if (data == null) {
+            call.reject("Sin imagen");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bmp == null) throw new java.io.IOException("Imagen no válida");
+                synchronized (this) {
+                    if (recognizer == null) {
+                        recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                                com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
+                    }
+                }
+                com.google.mlkit.vision.common.InputImage img = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0);
+                com.google.mlkit.vision.text.Text result = com.google.android.gms.tasks.Tasks.await(recognizer.process(img));
+                com.getcapacitor.JSArray lines = new com.getcapacitor.JSArray();
+                for (com.google.mlkit.vision.text.Text.TextBlock block : result.getTextBlocks()) {
+                    for (com.google.mlkit.vision.text.Text.Line line : block.getLines()) {
+                        android.graphics.Rect r = line.getBoundingBox();
+                        JSObject o = new JSObject();
+                        o.put("text", line.getText());
+                        o.put("top", r == null ? 0 : r.top);
+                        o.put("height", r == null ? 0 : r.height());
+                        lines.put(o);
+                    }
+                }
+                bmp.recycle();
+                JSObject r = new JSObject();
+                r.put("lines", lines);
+                r.put("width", img.getWidth());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("No se pudo reconocer el texto: " + e.getMessage());
+            }
+        }, "ocr").start();
+    }
+
     /** Abre el menú «Compartir» de Android con un archivo (para guardar la copia de seguridad en Drive, etc.). */
     @PluginMethod
     public void shareFile(PluginCall call) {

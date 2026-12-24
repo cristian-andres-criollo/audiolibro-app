@@ -59,6 +59,8 @@ dependencies {
     implementation files('libs/sherpa-onnx-2.0.4.aar')
     implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.0"
     implementation "org.apache.commons:commons-compress:1.27.1"
+    // OCR sin internet para PDF escaneados (modelo latino incluido en la app).
+    implementation "com.google.mlkit:text-recognition:16.0.1"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
