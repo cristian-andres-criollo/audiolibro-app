@@ -118,3 +118,11 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     **Por verificar en Colab**: que no dé «CUDA out of memory» y cuánto acelera de verdad (se espera 1,5–1,8×).
   - `--diccionario "Celes = Séles; Rio = Río"` (o archivo con una regla por línea): reemplaza palabras completas
     antes de leer. Campo nuevo `diccionario` en la celda 4.
+- **2026-12-24 (nube, 2)**: (probado solo con `--simular`)
+  - `--dialogos X`: los párrafos que empiezan con raya, guion o comillas («—¿Quién?», «"…"») se generan con
+    `exageracion + X` (máx. 1.0). Celda 4: slider *Diálogos más expresivos*, por defecto **0.15**. La clave de caché
+    de esas frases incluye `|dX`, así que **si el libro ya tiene partes generadas con 0, al juntar todo se vuelven
+    a generar sus diálogos**. Para el libro de Seirei Gensouki (partes 1-2 ya hechas sin esto) hay que decidir con el
+    dueño: dejar 0 (rápido, igual que antes) o aceptar que se regeneren los diálogos de las partes 1-2.
+  - Celda 2: la muestra se guarda en `Audiolibros/voces/<nombre_voz>.<ext>`. Si el campo de Drive está vacío y ya
+    existe una voz con ese nombre, la usa sin pedir subir nada.

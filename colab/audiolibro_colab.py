@@ -407,6 +407,7 @@ class Chunk:
     speech: str      # lo que se lee
     pause: float     # silencio después (s)
     para: int
+    dialog: bool = False  # el párrafo es un diálogo (empieza con raya o comillas)
 
 
 def split_long(s: str, limit: int) -> list[str]:
@@ -433,6 +434,9 @@ def split_long(s: str, limit: int) -> list[str]:
     return out
 
 
+DIALOG_START = re.compile(r"^\s*[—–―«“\"]|^\s*-(?=\s*[¿¡A-ZÁÉÍÓÚÑ])")
+
+
 def make_chunks(book: Book, target: int = 260, hard: int = 380) -> list[Chunk]:
     chunks: list[Chunk] = []
     para_first: list[int] = []
@@ -443,6 +447,7 @@ def make_chunks(book: Book, target: int = 260, hard: int = 380) -> list[Chunk]:
                 chunks[-1].pause = max(chunks[-1].pause, 1.0)
             chunks.append(Chunk(para.text, to_speech(para.text.rstrip(".")) + ".", 0.8, pi))
             continue
+        is_dialog = bool(DIALOG_START.match(para.text))
         sentences = [s for s in SENT_END.split(para.text) if s.strip()]
         pieces: list[tuple[str, bool]] = []  # (texto, termina frase)
         for s in sentences:
@@ -451,13 +456,13 @@ def make_chunks(book: Book, target: int = 260, hard: int = 380) -> list[Chunk]:
         cur, cur_end = "", True
         for text, ends in pieces:
             if cur and len(cur) + len(text) + 1 > target:
-                chunks.append(Chunk(cur, to_speech(cur), 0.3 if cur_end else 0.12, pi))
+                chunks.append(Chunk(cur, to_speech(cur), 0.3 if cur_end else 0.12, pi, is_dialog))
                 cur = text
             else:
                 cur = f"{cur} {text}" if cur else text
             cur_end = ends
         if cur:
-            chunks.append(Chunk(cur, to_speech(cur), 0.6, pi))
+            chunks.append(Chunk(cur, to_speech(cur), 0.6, pi, is_dialog))
     book._para_first = para_first  # type: ignore[attr-defined]
     return [c for c in chunks if re.search(r"\w", c.speech)]
 
@@ -507,7 +512,7 @@ class FakeTTS:
     """Voz simulada para probar todo sin GPU (tonos con la duración aproximada del texto)."""
     sr = SR
 
-    def generate(self, text: str, seed: int) -> np.ndarray:
+    def generate(self, text: str, seed: int, exaggeration: float | None = None) -> np.ndarray:
         rng = np.random.default_rng(seed)
         dur = max(0.4, len(text) / 15)
         t = np.arange(int(dur * SR)) / SR
@@ -557,11 +562,14 @@ class ChatterboxVoice:
                 print(f"No pude cargar el modelo latino ({e}). Uso el multilingüe V3: el acento lo toma de tu muestra.")
         return ChatterboxMultilingualTTS.from_pretrained(device=device, t3_model="v3")
 
-    def generate(self, text: str, seed: int) -> np.ndarray:
+    def generate(self, text: str, seed: int, exaggeration: float | None = None) -> np.ndarray:
         self.torch.manual_seed(seed)
         if self.torch.cuda.is_available():
             self.torch.cuda.manual_seed_all(seed)
-        wav = self.model.generate(text, language_id="es", **self.params)
+        params = dict(self.params)
+        if exaggeration is not None:
+            params["exaggeration"] = exaggeration
+        wav = self.model.generate(text, language_id="es", **params)
         return wav.squeeze(0).cpu().numpy().astype(np.float32)
 
 
@@ -603,12 +611,12 @@ def level(wav: np.ndarray, sr: int, target_db: float = -20.0) -> np.ndarray:
     return (wav * gain).astype(np.float32)
 
 
-def synth_chunk(tts, text: str, seed: int) -> np.ndarray:
+def synth_chunk(tts, text: str, seed: int, exaggeration: float | None = None) -> np.ndarray:
     """Genera un trozo y lo repite si sale demasiado corto o largo (señal de que la voz se enredó)."""
     expected = max(0.6, len(text) / 14.5)
     best, best_err = None, 1e9
     for attempt in range(3):
-        wav = trim(tts.generate(text, seed + attempt * 7919), tts.sr)
+        wav = trim(tts.generate(text, seed + attempt * 7919, exaggeration), tts.sr)
         dur = len(wav) / tts.sr
         ratio = dur / expected
         err = abs(math.log(max(ratio, 1e-3)))
@@ -772,8 +780,13 @@ def build(args) -> None:
         print(f"Listo: {out}")
         return
 
+    def exag_for(c: Chunk) -> float | None:
+        # Los diálogos se leen con algo más de emoción que la narración.
+        return min(1.0, args.exageracion + args.dialogos) if c.dialog and args.dialogos > 0 else None
+
     def cache_file(c: Chunk) -> Path:
-        return cache / (hashlib.sha1(f"{key_base}|{c.speech}".encode()).hexdigest() + ".flac")
+        extra = f"|d{args.dialogos}" if exag_for(c) is not None else ""
+        return cache / (hashlib.sha1(f"{key_base}{extra}|{c.speech}".encode()).hexdigest() + ".flac")
 
     if args.trabajo:
         # Proceso hijo: genera su parte de las frases que faltan y termina.
@@ -788,7 +801,7 @@ def build(args) -> None:
                 continue
             key = cf.stem
             tts = get_tts()
-            wav = synth_chunk(tts, chunks[i].speech, int(key[:6], 16))
+            wav = synth_chunk(tts, chunks[i].speech, int(key[:6], 16), exag_for(chunks[i]))
             tmp = cf.with_suffix(f".{k}.tmp")
             sf.write(tmp, np.clip(wav, -1, 1), tts.sr, format="FLAC", subtype="PCM_16")
             os.replace(tmp, cf)
@@ -814,7 +827,7 @@ def build(args) -> None:
                 wav = sf.read(cf, dtype="float32")[0]
             else:
                 tts = get_tts()
-                wav = synth_chunk(tts, c.speech, int(key[:6], 16))
+                wav = synth_chunk(tts, c.speech, int(key[:6], 16), exag_for(c))
                 sf.write(cf, np.clip(wav, -1, 1), sr, format="FLAC", subtype="PCM_16")
             done_chars += len(c.speech)
             wav = level(wav, sr)
@@ -886,6 +899,7 @@ def main(argv=None):
     ap.add_argument("--temperatura", type=float, default=0.8)
     ap.add_argument("--conservar", action="store_true", help="no borra la caché al terminar")
     ap.add_argument("--simular", action="store_true", help="sin GPU: voz de prueba para revisar el armado")
+    ap.add_argument("--dialogos", type=float, default=0.0, help="emoción extra en los diálogos (0 = igual que la narración)")
     ap.add_argument("--procesos", type=int, default=1, help="procesos con el modelo en paralelo (2 suele ir más rápido)")
     ap.add_argument("--diccionario", default="", help="«Palabra = como se lee; …» o un archivo con una regla por línea")
     ap.add_argument("--trabajo", default="", help=argparse.SUPPRESS)

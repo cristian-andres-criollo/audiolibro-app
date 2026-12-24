@@ -650,6 +650,7 @@ async function removeNeural() {
 
 // ─────────────────────────── mini reproductor ───────────────────────────
 function updateMini() {
+  document.body.classList.toggle('is-playing', playing);
   const mini = $('mini');
   const show = !!book && !playerOpen;
   mini.hidden = !show;
@@ -837,11 +838,31 @@ function renderReader(force = false) {
   $('cSentence').textContent = content.chunks[current] ?? '';
 }
 
+let suppressClick = false;
 $('reader').addEventListener('click', e => {
+  if (suppressClick) { suppressClick = false; return; }
   if (window.getSelection()?.toString()) return;
   const el = (e.target as HTMLElement).closest<HTMLElement>('.c');
   if (el) void jump(Number(el.dataset.i));
 });
+
+// Doble toque en la portada: izquierda = frase anterior, derecha = siguiente.
+(() => {
+  const cover = $('bigCover');
+  let last = 0;
+  cover.addEventListener('click', e => {
+    const now = Date.now();
+    if (now - last > 320) { last = now; return; }
+    last = 0;
+    const r = cover.getBoundingClientRect();
+    const back = e.clientX < r.left + r.width / 2;
+    haptic();
+    void jump(current + (back ? -1 : 1));
+    const fx = h('div', { class: `tap-fx ${back ? 'left' : 'right'}` }, iconEl(back ? 'rewind' : 'forward', 34));
+    cover.append(fx);
+    setTimeout(() => fx.remove(), 650);
+  });
+})();
 
 function voiceLabel(): string {
   if (content?.audio) return content.audio.voice;
@@ -1053,17 +1074,40 @@ window.addEventListener('popstate', async e => {
 $('btnChapters').addEventListener('click', () => openContents('chapters'));
 $('btnMark').addEventListener('click', () => addBookmark());
 
+// Mantener presionada una frase del texto la marca.
+(() => {
+  const reader = $('reader');
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let x = 0, y = 0;
+  const cancel = () => { if (timer) clearTimeout(timer); timer = null; };
+  reader.addEventListener('pointerdown', e => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('.c');
+    if (!el) return;
+    x = e.clientX; y = e.clientY;
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      suppressClick = true;
+      addBookmark(Number(el.dataset.i));
+    }, 550);
+  });
+  reader.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) cancel(); });
+  reader.addEventListener('pointerup', cancel);
+  reader.addEventListener('pointercancel', cancel);
+  reader.addEventListener('contextmenu', e => { if ((e.target as HTMLElement).closest('.c')) e.preventDefault(); });
+})();
+
 function markAt(index: number): number {
   return (book?.bookmarks ?? []).findIndex(m => Math.abs(m.chunk - index) <= 0);
 }
 
-function addBookmark() {
+function addBookmark(index = current) {
   if (!book || !content) return;
   haptic();
   const marks = (book.bookmarks ??= []);
-  const existing = markAt(current);
+  const existing = markAt(index);
   if (existing >= 0) { openContents('marks'); return; }
-  marks.push({ chunk: current, at: Date.now() });
+  marks.push({ chunk: index, at: Date.now() });
   marks.sort((x, y) => x.chunk - y.chunk);
   void saveBook(book);
   updatePlayer();

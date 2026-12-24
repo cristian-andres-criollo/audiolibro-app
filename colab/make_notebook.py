@@ -122,14 +122,31 @@ def correr(args):
 #@markdown Si ya está en Drive, pega aquí su **enlace de compartir** o su nombre (por ejemplo `mi_voz.ogg`) y no te pedirá subirla.
 voz_en_drive = ""  #@param {type:"string"}
 nombre_voz = "Mi voz"  #@param {type:"string"}
+#@markdown La voz queda guardada en **Drive → Audiolibros → voces** con su nombre: la próxima vez basta escribir el mismo nombre y no hay que subir nada.
+import glob, shutil
 from google.colab import files
+VOCES = SALIDA + "/voces"
+os.makedirs(VOCES, exist_ok=True)
+guardada = "".join(ch if ch.isalnum() else "_" for ch in nombre_voz.strip()) or "voz"
+previas = glob.glob(f"{VOCES}/{guardada}.*")
 if voz_en_drive.strip():
     VOZ = desde_drive(voz_en_drive, "voz")
+elif previas:
+    VOZ = previas[0]
+    print("Uso la voz guardada:", os.path.basename(VOZ), "(para cambiarla, borra ese archivo o usa otro nombre)")
 else:
     subida = files.upload()
     nombre = next(iter(subida))
     VOZ = "/content/voz_" + nombre.replace(" ", "_")
     os.replace(nombre, VOZ)
+if not VOZ.startswith(VOCES):
+    destino = f"{VOCES}/{guardada}{os.path.splitext(VOZ)[1].lower() or '.wav'}"
+    for viejo in previas:
+        os.remove(viejo)
+    shutil.copy(VOZ, destino)
+    VOZ = destino
+otras = sorted(os.path.splitext(os.path.basename(f))[0] for f in glob.glob(VOCES + "/*"))
+print("Voces guardadas:", ", ".join(otras))
 print("Muestra:", VOZ)
 from IPython.display import Audio, display
 display(Audio(filename=VOZ))
@@ -167,7 +184,10 @@ texto_de_prueba = ""  #@param {type:"string"}
 #@markdown *(vacío = lee el comienzo del libro)*
 #@markdown **Diccionario**: cómo leer nombres raros, separados por `;`. Ejemplo: `Celes = Séles; Rio = Ríio`.
 diccionario = ""  #@param {type:"string"}
-AJUSTES = ["--modelo", modelo, "--exageracion", str(expresividad), "--cfg", str(ritmo), "--temperatura", str(variacion)]
+#@markdown **Diálogos más expresivos**: emoción extra para lo que dicen los personajes (líneas con raya «—»). 0 = igual que la narración.
+dialogos = 0.15  #@param {type:"slider", min:0.0, max:0.4, step:0.05}
+AJUSTES = ["--modelo", modelo, "--exageracion", str(expresividad), "--cfg", str(ritmo), "--temperatura", str(variacion),
+           "--dialogos", str(dialogos)]
 if diccionario.strip():
     AJUSTES += ["--diccionario", diccionario]
 prueba = ["--prueba", texto_de_prueba] if texto_de_prueba.strip() else ["--prueba"]
@@ -201,7 +221,8 @@ if correr(BASE + AJUSTES + extra) == 0:
 
 - **La voz no se parece**: graba otra muestra más limpia (sin eco, cerca del micrófono) de unos 15 s.
 - **Habla muy rápido o atropellado**: baja *Fidelidad al ritmo* a 0.3.
-- **Suena plano**: sube *Expresividad* a 0.6–0.7.
+- **Suena plano**: sube *Expresividad* a 0.6–0.7, o *Diálogos más expresivos* a 0.25.
+- **Si ya generaste partes con diálogos en 0**: déjalo en 0 para ese libro; si lo cambias, se vuelven a generar los diálogos.
 - **Se inventa palabras o repite**: baja *Variación* a 0.6. El programa ya repite solo las frases que salen raras.
 - **Nombres mal leídos**: escríbelos en *Diccionario* (paso 4), por ejemplo `Celes = Séles`.
 - **Más rápido**: usa GPU L4 y deja *Procesos en paralelo* en `auto`. Si sale «out of memory», pon `1`.
