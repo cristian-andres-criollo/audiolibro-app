@@ -40,6 +40,7 @@ interface ReaderPlugin {
   releaseIncoming(): Promise<void>;
   shareFile(o: { name: string; data: string; mime: string }): Promise<void>;
   savedPosition(o: { bookId: string }): Promise<{ index: number }>;
+  setColab(o: { url: string; key: string }): Promise<void>;
   forgetPosition(o: { bookId: string; index: number }): Promise<void>;
   ocr(o: { image: string }): Promise<{ lines: { text: string; top: number; height: number }[]; width: number }>;
   copyIncomingAudio(o: { src: string; path: string; start: number; length: number }): Promise<void>;
@@ -130,6 +131,7 @@ export class NativeEngine implements Engine {
   setStopAt(index: number) { return Reader.setStopAt({ index }); }
   state() { return Reader.getState(); }
   openVoiceSettings() { return Reader.openTtsSettings(); }
+  setColab(url: string, key: string) { return Reader.setColab({ url, key }); }
   async savedPosition(bookId: string) { return (await Reader.savedPosition({ bookId }).catch(() => ({ index: -1 }))).index; }
   forgetPosition(bookId: string, index: number) { return Reader.forgetPosition({ bookId, index }).catch(() => undefined); }
   async neuralStatus(model = NEURAL_MODEL): Promise<NeuralStatus> {

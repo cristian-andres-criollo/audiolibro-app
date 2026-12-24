@@ -8,6 +8,7 @@ from pathlib import Path
 
 here = Path(__file__).parent
 code = (here / "audiolibro_colab.py").read_text()
+server = (here / "servidor_colab.py").read_text()
 
 
 def md(text):
@@ -115,6 +116,7 @@ def correr(args):
     return p.returncode
 """, title=True),
     py("%%writefile /content/audiolibro_colab.py\n" + code, hidden=True),
+    py("%%writefile /content/servidor_colab.py\n" + server, hidden=True),
     md("## 2. Tu voz"),
     py("""
 #@title ▶ Subir la muestra de voz
@@ -235,6 +237,34 @@ if aviso_ntfy.strip():
         print("No pude enviar el aviso:", e)
 """, title=True),
     md("""
+## 6. Voz en vivo para la app (opcional)
+
+En vez de generar el libro entero, la app **le pide cada frase a este Colab** mientras escuchas: abres cualquier
+libro en la app, eliges **Voz → Voz de Colab** y suena con tu voz clonada. No hay que pasar archivos.
+
+Necesitas haber corrido los pasos **1 y 2** (el 3 no hace falta). Usa los ajustes del paso 4 si lo corriste.
+Deja esta celda corriendo y la pestaña abierta mientras escuchas; para parar, toca ⏹.
+"""),
+    py("""
+#@title ▶ Encender la voz en vivo
+#@markdown **Código de la app**: en la app ve a **Ajustes → Voz de Colab** y copia aquí el código que aparece
+#@markdown (empieza por `audiolibro-`). Con eso la app encuentra este Colab sola cada vez que lo enciendas.
+codigo_app = ""  #@param {type:"string"}
+#@markdown **Copias del modelo**: más copias = la app espera menos entre frases. `auto` = 2 en T4, 3 en L4/A100.
+copias = "auto"  #@param ["auto", "1", "2", "3"]
+if copias == "auto":
+    mem = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                         capture_output=True, text=True).stdout.strip().split("\\n")[0]
+    copias = "1" if not mem else ("2" if float(mem) < 20000 else "3")
+try:
+    AJUSTES
+except NameError:
+    AJUSTES = ["--modelo", "v3"]
+VIVO = ["/content/servidor_colab.py", "--voz", VOZ, "--nombre-voz", nombre_voz, "--instancias", copias,
+        "--cache", SALIDA + "/vivo"] + AJUSTES + (["--tema", codigo_app.strip()] if codigo_app.strip() else [])
+_ = correr(VIVO)
+""", title=True),
+    md("""
 ### Consejos
 
 - **La voz no se parece**: graba otra muestra más limpia (sin eco, cerca del micrófono) de unos 15 s.
@@ -246,6 +276,8 @@ if aviso_ntfy.strip():
 - **Más rápido**: usa GPU L4 y deja *Procesos en paralelo* en `auto`. Si sale «out of memory», pon `1`.
 - **Colab gratis** da varias horas de GPU al día. Para libros largos genera por partes (`1-5`, luego `6-10`…) y al final
   deja *partes* vacío: junta todo sin volver a generar lo que ya está.
+- **Voz en vivo con pausas largas entre frases**: usa GPU L4 o sube *Copias del modelo*. Lo que ya escuchaste queda
+  guardado en Drive (`Audiolibros/vivo`) y la segunda vez suena al instante.
 - Usa voces tuyas o de personas que te den permiso. Es para tu uso personal.
 """),
 ]

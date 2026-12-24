@@ -476,3 +476,26 @@ body.is-playing .eq { display: inline-flex; }
 .series .shelf .book-card { width: 132px; }
 .shelf { scroll-padding-inline: 1.25rem; }
 .series-head .meta { font-size: .8rem; color: var(--muted); margin-top: .15rem; }
+
+/* Voz de Colab en vivo */
+.code-box {
+  flex: 1;
+  font: 600 .95rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--surface-2, rgba(127,127,127,.12));
+  border-radius: 12px;
+  padding: .7rem .8rem;
+  user-select: all;
+  word-break: break-all;
+}
+.field {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: var(--surface-2, rgba(127,127,127,.12));
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: .75rem .9rem;
+  margin: .2rem 0 .7rem;
+}
+.field:focus { outline: none; border-color: var(--accent, #f2603c); }

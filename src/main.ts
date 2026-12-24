@@ -43,10 +43,134 @@ let dlProgress = 0;
 let latam: Record<string, NeuralStatus> = {};
 let dlModel = NEURAL_MODEL;
 
+// ─────────── voz clonada en vivo desde Colab ───────────
+const COLAB_VOICE = 'colab:vivo';
+interface ColabConn { url: string; key: string; voz: string; ok: boolean; checkedAt: number }
+let colabTopic = '';
+let colab: ColabConn | null = null;
+let colabSearching = false;
+
+function randomTopic() {
+  const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
+  let t = 'audiolibro-';
+  const r = crypto.getRandomValues(new Uint8Array(12));
+  for (const x of r) t += abc[x % abc.length];
+  return t;
+}
+
+/** «https://xxx.trycloudflare.com#clave» pegado a mano (lo muestra la celda 6). */
+function parseColabCode(code: string): { url: string; key: string } | null {
+  const m = code.trim().match(/^(https?:\/\/[^\s#]+)#([\w-]{8,})$/);
+  return m ? { url: m[1].replace(/\/$/, ''), key: m[2] } : null;
+}
+
+async function checkColab(url: string, key: string): Promise<{ voz: string } | null> {
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 10000);
+    const r = await fetch(`${url}/estado`, { headers: { 'X-Clave': key }, signal: ctl.signal });
+    clearTimeout(t);
+    if (!r.ok) return null;
+    const j = await r.json() as { listo?: boolean; voz?: string };
+    return j.listo ? { voz: j.voz || 'Voz clonada' } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Busca el último aviso del Colab en ntfy y comprueba que siga encendido. */
+async function findColab(announce = false): Promise<boolean> {
+  if (colabSearching) return !!colab?.ok;
+  colabSearching = true;
+  if (sheetKind === 'voice') refreshVoiceSheet();
+  try {
+    const candidates: { url: string; key: string }[] = [];
+    if (colab) candidates.push({ url: colab.url, key: colab.key });
+    if (colabTopic) {
+      try {
+        const r = await fetch(`https://ntfy.sh/${encodeURIComponent(colabTopic)}/json?poll=1&since=24h`);
+        const lines = (await r.text()).trim().split('\n').reverse();
+        for (const line of lines) {
+          try {
+            const ev = JSON.parse(line) as { event?: string; message?: string };
+            const m = ev.event === 'message' && ev.message ? JSON.parse(ev.message) as { audiolibro?: string; url?: string; clave?: string } : null;
+            if (m?.audiolibro === 'servidor' && m.url && m.clave) { candidates.unshift({ url: m.url, key: m.clave }); break; }
+          } catch { /* otro tipo de aviso */ }
+        }
+      } catch { /* sin internet */ }
+    }
+    for (const c of candidates) {
+      const st = await checkColab(c.url, c.key);
+      if (st) {
+        colab = { url: c.url, key: c.key, voz: st.voz, ok: true, checkedAt: Date.now() };
+        await setSetting('colab', colab);
+        await engine.setColab?.(c.url, c.key);
+        if (announce) toast(`Conectado al Colab: ${st.voz}`);
+        return true;
+      }
+    }
+    if (colab) { colab.ok = false; await setSetting('colab', colab); }
+    if (announce) toast('No encontré el Colab encendido. Corre la celda 6 del cuaderno.', 5000);
+    return false;
+  } finally {
+    colabSearching = false;
+    if (sheetKind === 'voice') refreshVoiceSheet();
+    if (tab === 'settings') void renderSettings();
+  }
+}
+
+async function connectColabCode(code: string) {
+  const c = parseColabCode(code);
+  if (!c) {
+    const t = code.trim();
+    if (/^[\w-]{6,64}$/.test(t)) { colabTopic = t; await setSetting('colabTopic', t); await findColab(true); return; }
+    toast('Ese código no se ve bien. Cópialo completo desde la celda 6 de Colab.');
+    return;
+  }
+  colab = { ...c, voz: 'Voz clonada', ok: false, checkedAt: 0 };
+  await findColab(true);
+}
+
+function openColabSheet() {
+  const input = h('input', { class: 'field', placeholder: 'https://…trycloudflare.com#clave', autocomplete: 'off' }) as HTMLInputElement;
+  const copy = btn('btn ghost sm', ['Copiar'], async () => {
+    try { await navigator.clipboard.writeText(colabTopic); toast('Código copiado'); } catch { toast(colabTopic); }
+  });
+  openSheet(
+    h('h3', { textContent: 'Voz de Colab en vivo' }),
+    h('p', { class: 'hint', textContent: 'Tu voz clonada lee cualquier libro al momento: la app le pide cada frase al Colab mientras escuchas. No hay que pasar archivos.' }),
+    h('ol', { class: 'how' },
+      h('li', {}, h('span', {}, 'Abre el cuaderno y corre los pasos ', h('b', { textContent: '1 y 2' }), ' (tu voz).')),
+      h('li', {}, h('span', {}, 'En el paso ', h('b', { textContent: '6' }), ' pega este código y dale ▶:')),
+    ),
+    h('div', { class: 'row', style: 'gap:.5rem;align-items:center;margin:.2rem 0 1rem' } as never,
+      h('code', { class: 'code-box', textContent: colabTopic }), copy),
+    h('p', { class: 'hint', textContent: 'Cuando la celda diga «Voz en vivo lista», la app la encuentra sola. Deja la pestaña de Colab abierta mientras escuchas.' }),
+    btn('btn primary block', [iconEl('refresh', 18), colabSearching ? 'Buscando…' : 'Buscar el Colab ahora'], async () => {
+      closeSheet();
+      if (await findColab(true)) await chooseVoice(COLAB_VOICE);
+    }),
+    h('h4', { textContent: '¿No lo encuentra?' }),
+    h('p', { class: 'hint', textContent: 'Pega el código que aparece debajo de «Voz en vivo lista» en la celda 6:' }),
+    input,
+    btn('btn ghost block', ['Conectar con este código'], async () => {
+      closeSheet();
+      await connectColabCode(input.value);
+      if (colab?.ok) await chooseVoice(COLAB_VOICE);
+    }),
+    h('a', { class: 'link-btn', href: COLAB_URL, target: '_blank', rel: 'noopener', textContent: 'Abrir el cuaderno en Colab' }),
+  );
+}
+
 async function refreshModels() {
   neural = await engine.neuralStatus().catch(() => neural);
   if (!neural.available) return;
   for (const v of LATAM_VOICES) latam[v.model] = await engine.neuralStatus(v.model).catch(() => latam[v.model]);
+}
+
+function voiceTitle(id: string | null): string | null {
+  if (id === COLAB_VOICE) return colab?.voz ? `${colab.voz} (Colab)` : 'Voz de Colab';
+  return neuralVoiceName(id);
 }
 
 function modelInstalled(model: string | null) {
@@ -754,7 +878,7 @@ async function renderSettings() {
     if (est?.usage) used = `${Math.round(est.usage / 1048576)} MB usados`;
   } catch { /* opcional */ }
 
-  const voiceName = neuralVoiceName(usableVoice()) ?? 'Voz del sistema';
+  const voiceName = voiceTitle(usableVoice()) ?? 'Voz del sistema';
   const groups: Node[] = [
     h('p', { class: 'group-title', textContent: 'Lectura' }),
     h('div', { class: 'group' },
@@ -768,6 +892,8 @@ async function renderSettings() {
     ),
     h('p', { class: 'group-title', textContent: 'Voz clonada' }),
     h('div', { class: 'group' },
+      engine.kind === 'native' ? setting('headphones', '#9b5cf6', 'Voz de Colab en vivo',
+        colab?.ok ? `Conectada: ${colab.voz}` : colabSearching ? 'Buscando…' : 'Tu voz clonada, sin pasar archivos', null, () => openColabSheet()) : null,
       setting('wand', '#7a3fd1', 'Crear un audiolibro con tu voz', 'Con Google Colab, gratis', null, () => openCloneSheet()),
       setting('download', '#2f7fd8', 'Importar un audiolibro', 'El .zip que generó Colab', null, () => fileInput.click()),
     ),
@@ -916,6 +1042,7 @@ async function openBook(id: string, opts: { fromHistory?: boolean; show?: boolea
 /** La voz guardada, salvo que sea neuronal y ya no esté descargada. */
 function usableVoice(): string | null {
   if (isNeural(voiceId) && !modelInstalled(voiceModel(voiceId))) return null;
+  if (voiceId === COLAB_VOICE && (engine.kind !== 'native' || !colab)) return null;
   return voiceId;
 }
 
@@ -1022,7 +1149,7 @@ $('reader').addEventListener('click', e => {
 
 function voiceLabel(): string {
   if (content?.audio) return content.audio.voice;
-  return neuralVoiceName(usableVoice()) ?? 'Sistema';
+  return voiceTitle(usableVoice()) ?? 'Sistema';
 }
 
 function updatePlayer() {
@@ -1455,7 +1582,7 @@ async function chooseVoice(id: string | null, announce = true) {
   await setSetting('voiceId', id);
   await engine.setVoice(usableVoice());
   updatePlayer();
-  if (announce) toast(`Voz: ${neuralVoiceName(usableVoice()) ?? 'del sistema'}`);
+  if (announce) toast(`Voz: ${voiceTitle(usableVoice()) ?? 'del sistema'}`);
   if (tab === 'settings') void renderSettings();
 }
 
@@ -1548,7 +1675,27 @@ function buildVoiceSheet(): Node[] {
   }
   nodes.push(sys);
 
-  nodes.push(h('h4', { textContent: 'Tu propia voz' }), h('div', { class: 'dl-card' },
+  nodes.push(h('h4', { textContent: 'Tu voz clonada · en vivo' }));
+  if (engine.kind !== 'native') {
+    nodes.push(h('p', { class: 'hint', textContent: 'La voz de Colab en vivo funciona en la app de Android.' }));
+  } else if (colab?.ok) {
+    const row = voiceRow(COLAB_VOICE, colab.voz, 'Desde tu Colab · conectada', colab.voz[0] ?? 'C', 'linear-gradient(135deg,#9b5cf6,#5b2bb5)',
+      `Hola, soy ${colab.voz}. Así leo tus libros en vivo desde Colab.`);
+    row.append(btn('icon-btn', [iconEl('gear', 18)], e => { e.stopPropagation(); openColabSheet(); }, 'Ajustes de la voz de Colab'));
+    nodes.push(h('div', { class: 'list' }, row));
+  } else {
+    nodes.push(h('div', { class: 'dl-card' },
+      h('p', { textContent: colab ? 'El Colab no está encendido. Corre la celda 6 del cuaderno y búscalo otra vez.' :
+        'Tu voz clonada lee cualquier libro al momento, desde Google Colab. Sin pasar archivos.' }),
+      h('div', { class: 'row', style: 'gap:.5rem' } as never,
+        btn('btn primary sm', [iconEl('refresh', 16), colabSearching ? 'Buscando…' : 'Buscar Colab'], async () => {
+          if (await findColab(true)) await chooseVoice(COLAB_VOICE, false);
+        }),
+        btn('btn ghost sm', ['Cómo conectarlo'], () => openColabSheet())),
+    ));
+  }
+
+  nodes.push(h('h4', { textContent: 'Audiolibro grabado con tu voz' }), h('div', { class: 'dl-card' },
     h('p', { textContent: 'Genera audiolibros con tu voz clonada y acento latino en Google Colab, y luego impórtalos aquí.' }),
     btn('btn ghost block', [iconEl('wand', 18), 'Cómo hacerlo'], () => openCloneSheet()),
   ));
@@ -1681,6 +1828,13 @@ function attachEngine() {
       else if (e.reason === 'sleep') { toast('Pausado por el temporizador'); sleepLabel = ''; }
       else if (e.reason === 'focus') toast('Pausado: otra app está usando el audio');
       else if (e.reason === 'noisy') toast('Pausado: se desconectaron los audífonos');
+      else if (e.reason === 'error' && e.message && voiceId === COLAB_VOICE && /Colab/.test(e.message)) {
+        // Puede que el Colab se haya reiniciado con otra dirección: se busca de nuevo y se sigue.
+        void findColab().then(async ok => {
+          if (ok) { toast('Reconectado al Colab'); if (!playing) await togglePlay(); }
+          else toast(e.message!, 6000);
+        });
+      }
       else if (e.reason === 'error' && e.message) toast(e.message, 5000);
       updatePlayer();
       updateMini();
@@ -1714,6 +1868,9 @@ async function start() {
   quality = await getSetting('quality', 6);
   viewMode = await getSetting<'text' | 'cover'>('viewMode', 'cover');
   bannerDismissed = await getSetting('bannerDismissed', false);
+  colabTopic = await getSetting('colabTopic', '');
+  if (!colabTopic) { colabTopic = randomTopic(); await setSetting('colabTopic', colabTopic); }
+  colab = await getSetting<ColabConn | null>('colab', null);
   theme = await getSetting<Theme>('theme', 'system');
   readerSize = await getSetting('readerSize', 1.2);
   readerFont = await getSetting<'serif' | 'sans'>('readerFont', 'serif');
@@ -1737,6 +1894,10 @@ async function start() {
   }
   await refreshModels();
   if (neural.installed) await engine.setQuality(quality);
+  if (engine.kind === 'native' && colab) {
+    await engine.setColab?.(colab.url, colab.key);
+    if (voiceId === COLAB_VOICE) void findColab();
+  }
 
   const st = await engine.state();
   const routeId = location.hash.match(/^#(?:\/libro\/|libro-)(.+)$/)?.[1];

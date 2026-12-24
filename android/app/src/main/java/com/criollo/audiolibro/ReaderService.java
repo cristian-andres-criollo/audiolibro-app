@@ -102,6 +102,10 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
     /** Voz neuronal (sherpa-onnx). Si useNeural es false se usa la voz del sistema. */
     private NeuralSpeaker neural;
     private boolean useNeural = false;
+    /** Voz clonada en vivo desde el Colab (servidor_colab.py). */
+    private RemoteSpeaker remote;
+    private boolean useRemote = false;
+    static final String COLAB_PREFIX = "colab:";
     private int neuralSid = 0;
     private String neuralModel = VoiceModels.SUPERTONIC;
     private int neuralSteps = 6;
@@ -182,6 +186,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
             }
         };
         neural = new NeuralSpeaker(this, callbacks);
+        remote = new RemoteSpeaker(callbacks);
         // El reproductor de archivos llama en el hilo principal: sin post, para no desordenar inicio y fin.
         files = new FilePlayer(this, new NeuralSpeaker.Callbacks() {
             @Override public void onStart(String tag, int index) { onUtteranceStart(tag + SEP + index); }
@@ -264,6 +269,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
             tts.shutdown();
         }
         neural.release();
+        remote.release();
         files.release();
         releaseFocus();
         if (wakeLock.isHeld()) wakeLock.release();
@@ -299,7 +305,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
             applyVoice();
             if (pendingPlay) {
                 pendingPlay = false;
-                if (playing && !useNeural) speakFrom(index);
+                if (playing && !useNeural && !useRemote) speakFrom(index);
             }
         });
     }
@@ -316,6 +322,12 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
 
     /** "neural:supertonic-3:4" → voz neuronal 4; cualquier otro nombre → voz del sistema. */
     private void parseVoice(@Nullable String voice) {
+        useRemote = voice != null && voice.startsWith(COLAB_PREFIX);
+        if (useRemote) {
+            useNeural = false;
+            voiceName = null;
+            return;
+        }
         if (voice != null && voice.startsWith(NEURAL_PREFIX)) {
             useNeural = true;
             neuralModel = modelOf(voice);
@@ -371,10 +383,20 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
             generation++;
             if (ttsReady) tts.stop();
             neural.stop();
+            remote.stop();
             files.start(start, rate, String.valueOf(generation));
             return;
         }
         files.stop();
+        if (useRemote) {
+            generation++;
+            if (ttsReady) tts.stop();
+            neural.stop();
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            remote.start(chunks, start, p.getString("colab_url", ""), p.getString("colab_key", ""), rate, String.valueOf(generation));
+            return;
+        }
+        remote.stop();
         if (useNeural) {
             generation++;
             if (ttsReady) tts.stop();
@@ -423,7 +445,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         if (q < 0 || !playing) return;
         index = q;
         savePosition();
-        if (!useNeural && !useFiles) enqueueAhead(false);
+        if (!useNeural && !useFiles && !useRemote) enqueueAhead(false);
         updateSessionAndNotification();
         if (listener != null) listener.onProgress(bookId, index);
     }
@@ -503,6 +525,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         generation++;
         if (ttsReady) tts.stop();
         neural.stop();
+        remote.stop();
         files.stop();
         if (wakeLock.isHeld()) wakeLock.release();
         unregisterNoisy();
@@ -586,6 +609,14 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
     void preview(@Nullable String voice, String text) {
         if (playing) pauseInternal("user");
         generation++;
+        if (voice != null && voice.startsWith(COLAB_PREFIX)) {
+            if (ttsReady) tts.stop();
+            neural.stop();
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            remote.preview(text, p.getString("colab_url", ""), p.getString("colab_key", ""), rate);
+            return;
+        }
+        remote.stop();
         if (voice != null && voice.startsWith(NEURAL_PREFIX)) {
             if (ttsReady) tts.stop();
             neural.preview(text, modelOf(voice), sidOf(voice), rate, neuralSteps);
@@ -595,12 +626,20 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         if (!ttsReady) return;
         String saved = voiceName;
         boolean savedNeural = useNeural;
+        boolean savedRemote = useRemote;
         parseVoice(voice);
         applyVoice();
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "muestra");
         // La voz de la lectura se vuelve a aplicar al dar play.
         voiceName = saved;
         useNeural = savedNeural;
+        useRemote = savedRemote;
+    }
+
+    /** Dirección y clave del Colab que genera la voz en vivo. */
+    void setColab(String url, String key) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("colab_url", url).putString("colab_key", key).apply();
+        if (playing && useRemote) speakFrom(index);
     }
 
     private boolean requestFocus() {

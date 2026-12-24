@@ -90,6 +90,8 @@ export interface Engine {
   /** Estado real (el servicio nativo pudo seguir leyendo con la app cerrada). */
   state(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openVoiceSettings?(): Promise<void>;
+  /** Colab que genera la voz clonada en vivo (solo en la app de Android). */
+  setColab?(url: string, key: string): Promise<void>;
   /** Posición guardada por el lector nativo (sigue al widget y Android Auto). -1 si no hay. */
   savedPosition?(bookId: string): Promise<number>;
   /** Fija (index ≥ 0) u olvida (index -1, libro borrado) la posición nativa. */

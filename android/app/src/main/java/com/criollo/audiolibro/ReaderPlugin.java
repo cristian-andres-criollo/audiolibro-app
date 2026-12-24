@@ -569,6 +569,14 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         });
     }
 
+    /** Dirección y clave del Colab con la voz clonada en vivo. */
+    @PluginMethod
+    public void setColab(PluginCall call) {
+        String url = call.getString("url", "");
+        String key = call.getString("key", "");
+        withService(call, s -> { s.setColab(url, key); call.resolve(); });
+    }
+
     /** Posición que guardó el servicio (también al escuchar desde el widget o Android Auto). -1 si no hay. */
     @PluginMethod
     public void savedPosition(PluginCall call) {

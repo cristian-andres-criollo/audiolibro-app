@@ -128,3 +128,15 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     existe una voz con ese nombre, la usa sin pedir subir nada.
 - **2026-12-24 (nube, 3)**: celda 5 con `aviso_ntfy` (opcional): al terminar o detenerse manda una notificación
   a `https://ntfy.sh/<tema>` (el dueño instala la app ntfy y se suscribe al tema). Solo se envía el mensaje de estado.
+- **2026-12-24 (nube, 4)**: **voz en vivo** (celda 6, `servidor_colab.py`; probado solo con `--simular --sin-tunel`):
+  - El dueño quiere que la app se conecte al Colab y lea cualquier libro con la voz clonada, sin pasar archivos.
+  - La celda 6 carga N copias de Chatterbox (`copias = auto`: 2 en T4, 3 con ≥ 20 GB), abre un túnel
+    **Cloudflare quick tunnel** (`cloudflared`, se descarga de GitHub; dirección `https://…trycloudflare.com`, cambia
+    en cada arranque) y publica `{"audiolibro":"servidor","url","clave"}` en `https://ntfy.sh/<codigo_app>`.
+    El `codigo_app` (`audiolibro-xxxxxxxxxxxx`) lo genera la app en Ajustes → Voz de Colab en vivo.
+  - API: `GET /estado` y `POST /frase {"texto"}` → WAV 16 bits 24 kHz, con cabecera `X-Clave` (aleatoria por arranque).
+    Usa `to_speech`, el diccionario, `synth_chunk` (reintentos), `level` y los diálogos; caché en
+    `Drive/Audiolibros/vivo/*.wav` (lo ya escuchado sale al instante).
+  - La app pide 6 frases por adelantado, 3 a la vez, y si falla busca de nuevo la dirección en ntfy.
+  - **Por probar en Colab real**: que el túnel abra, la latencia entre frases en T4 vs L4, y que Colab no corte la
+    sesión con la pestaña abierta. La celda debe quedar corriendo (⏹ para parar).
