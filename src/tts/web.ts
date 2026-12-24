@@ -1,4 +1,4 @@
-import type { Engine, EngineEvent, LoadOptions, NeuralStatus, VoiceInfo } from './engine';
+import type { Engine, EngineEvent, LoadOptions, NeuralStatus, NowPlaying, VoiceInfo } from './engine';
 
 function score(v: SpeechSynthesisVoice): number {
   const n = v.name.toLowerCase();
@@ -246,6 +246,13 @@ export class WebEngine implements Engine {
     localStorage.setItem('demo-voces', '1');
   }
   async cancelDownload() {}
+  async setNowPlaying(o: NowPlaying) {
+    if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: o.title, artist: 'Audiolibro',
+      artwork: o.art ? [{ src: `data:image/png;base64,${o.art}`, sizes: '512x512', type: 'image/png' }] : [],
+    });
+  }
   async deleteNeural() { localStorage.removeItem('demo-voces'); }
   async setQuality() {}
 

@@ -77,6 +77,10 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
 
     private String bookId = null;
     private String title = "";
+    @Nullable private android.graphics.Bitmap art;
+    private int[] sectionStarts = new int[0];
+    private String[] sectionTitles = new String[0];
+    private int lastSection = -2;
     private String[] chunks = new String[0];
     private int index = 0;
     private float rate = 1f;
@@ -411,6 +415,12 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
                 && chunkFile.length == chunks.length && chunkStart.length == chunks.length;
         if (useFiles) files.setBook(audioFiles, chunkFile, chunkStart);
         else files.setBook(new String[0], new int[0], new double[0]);
+        if (!bookId.equals(this.bookId)) {
+            art = null;
+            sectionStarts = new int[0];
+            sectionTitles = new String[0];
+        }
+        lastSection = -2;
         this.bookId = bookId;
         this.title = title != null ? title : "";
         this.chunks = chunks;
@@ -614,14 +624,38 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         return PendingIntent.getService(this, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    void setNowPlaying(@Nullable android.graphics.Bitmap art, int[] starts, String[] titles) {
+        this.art = art;
+        this.sectionStarts = starts;
+        this.sectionTitles = titles;
+        lastSection = -2;
+        updateSessionAndNotification();
+    }
+
+    /** Título del capítulo donde va la lectura (o vacío si el libro no trae capítulos). */
+    private int sectionIndex() {
+        int found = -1;
+        for (int i = 0; i < sectionStarts.length; i++) {
+            if (sectionStarts[i] <= index) found = i; else break;
+        }
+        return found;
+    }
+
+    private String sectionTitle() {
+        int s = sectionIndex();
+        return s >= 0 && s < sectionTitles.length ? sectionTitles[s] : "";
+    }
+
     private Notification buildNotification() {
-        String progress = chunks.length > 0
-                ? Math.round(100f * index / Math.max(1, chunks.length - 1)) + "% · fragmento " + (index + 1) + " de " + chunks.length
-                : "";
+        int pct = chunks.length > 0 ? Math.round(100f * index / Math.max(1, chunks.length - 1)) : 0;
+        String chapter = sectionTitle();
+        String progress = chapter.isEmpty() ? (chunks.length > 0 ? pct + "% leído" : "") : chapter;
         NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_book)
                 .setContentTitle(title.isEmpty() ? "Audiolibro" : title)
                 .setContentText(progress)
+                .setSubText(chunks.length > 0 ? pct + "%" : null)
+                .setLargeIcon(art)
                 .setContentIntent(session.getController().getSessionActivity())
                 .setDeleteIntent(action(ACTION_STOP, 5))
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -651,10 +685,21 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
                 .setState(playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
                         PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, playing ? rate : 0f)
                 .build());
-        session.setMetadata(new MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "Audiolibro")
-                .build());
+        int sec = sectionIndex();
+        if (sec != lastSection) {
+            // Los metadatos (con la portada) solo cambian al cambiar de capítulo.
+            lastSection = sec;
+            String chapter = sectionTitle();
+            MediaMetadataCompat.Builder md = new MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, chapter.isEmpty() ? "Audiolibro" : chapter)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, title);
+            if (art != null) {
+                md.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art);
+                md.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, art);
+            }
+            session.setMetadata(md.build());
+        }
 
         if (bookId == null) return;
         if (!playing && !foreground && !hasNotificationShown) return;

@@ -443,6 +443,32 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     }
 
     @PluginMethod
+    public void setNowPlaying(PluginCall call) {
+        String art = call.getString("art", "");
+        JSArray st = call.getArray("sectionStarts");
+        JSArray tt = call.getArray("sectionTitles");
+        int n = st != null && tt != null ? Math.min(st.length(), tt.length()) : 0;
+        int[] starts = new int[n];
+        String[] titles = new String[n];
+        for (int i = 0; i < n; i++) {
+            starts[i] = st.optInt(i, 0);
+            titles[i] = tt.optString(i, "");
+        }
+        android.graphics.Bitmap bmp = null;
+        if (art != null && !art.isEmpty()) {
+            try {
+                byte[] png = Base64.decode(art, Base64.DEFAULT);
+                bmp = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+            } catch (Exception ignored) { }
+        }
+        final android.graphics.Bitmap fBmp = bmp;
+        withService(call, s -> {
+            s.setNowPlaying(fBmp, starts, titles);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
     public void openTtsSettings(PluginCall call) {
         try {
             Intent i = new Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

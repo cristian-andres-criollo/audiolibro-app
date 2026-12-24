@@ -1,5 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { Engine, EngineEvent, LoadOptions, NeuralStatus, VoiceInfo } from './engine';
+import type { Engine, EngineEvent, LoadOptions, NeuralStatus, NowPlaying, VoiceInfo } from './engine';
 
 interface NativeVoice {
   name: string;
@@ -26,6 +26,7 @@ interface ReaderPlugin {
   setStopAt(o: { index: number }): Promise<void>;
   getState(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openTtsSettings(): Promise<void>;
+  setNowPlaying(o: NowPlaying): Promise<void>;
   getNeuralStatus(): Promise<{ installed: boolean; downloading: boolean; sizeBytes: number }>;
   downloadVoice(o: { model: string }): Promise<void>;
   cancelDownload(): Promise<void>;
@@ -125,6 +126,7 @@ export class NativeEngine implements Engine {
   }
   downloadNeural() { return Reader.downloadVoice({ model: 'supertonic-3' }); }
   cancelDownload() { return Reader.cancelDownload(); }
+  setNowPlaying(o: NowPlaying) { return Reader.setNowPlaying(o).catch(() => undefined); }
   deleteNeural() { return Reader.deleteVoice({ model: 'supertonic-3' }); }
   preview(voice: string | null, text: string) { return Reader.preview({ voice, text }); }
   setQuality(steps: number) { return Reader.setNeuralQuality({ steps }); }

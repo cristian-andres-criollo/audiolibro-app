@@ -14,6 +14,7 @@ import {
 import { coverColors, coverEl } from './ui/cover';
 import { $, bar, btn, clock, h, haptic, humanDuration, hydrateIcons, newId, toast } from './ui/dom';
 import { iconEl, type IconName } from './ui/icons';
+import { coverPng } from './ui/artwork';
 import { lastWeek, loadStats, streak, tickListening, todaySeconds } from './ui/stats';
 
 const COLAB_URL = 'https://colab.research.google.com/github/cristian-andres-criollo/audiolibro-app/blob/fase-1-app-android/colab/Audiolibro_voz_clonada.ipynb';
@@ -724,6 +725,10 @@ async function openBook(id: string, opts: { fromHistory?: boolean; show?: boolea
       }
     }
     await engine.load({ bookId: id, title: meta.title, chunks: data.chunks.map(toSpeech), index: current, rate, voiceId: usableVoice(), audio });
+    const tops = data.sections.filter(x => x.level === Math.min(...data.sections.map(y => y.level)));
+    void coverPng(meta).then(art => engine.setNowPlaying({
+      title: meta.title, art, sectionStarts: tops.map(x => x.chunk), sectionTitles: tops.map(x => x.title),
+    })).catch(() => undefined);
   }
 
   $('pTitle').textContent = meta.title;

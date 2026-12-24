@@ -86,6 +86,15 @@ export interface Engine {
   preview(voiceId: string | null, text: string): Promise<void>;
   setQuality(steps: number): Promise<void>;
   on(listener: (e: EngineEvent) => void): void;
+  /** Portada (PNG en base64) y capítulos para la notificación y la pantalla de bloqueo. */
+  setNowPlaying(info: NowPlaying): Promise<void>;
+}
+
+export interface NowPlaying {
+  title: string;
+  art: string;
+  sectionStarts: number[];
+  sectionTitles: string[];
 }
 
 export function sortVoices(list: VoiceInfo[]): VoiceInfo[] {
