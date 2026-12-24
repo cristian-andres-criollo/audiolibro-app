@@ -5,7 +5,7 @@ import { detectFormat, extractFile } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
 import { toSpeech } from './extract/chunk';
 import { audioSources, copyAudioFromZip, deleteAudio, saveAudioFile } from './storage/audio';
-import { deleteBook, getBook, getContent, getSetting, listBooks, requestPersistence, saveBook, setSetting } from './storage/db';
+import { deleteBook, exportAll, getBook, getContent, getSetting, importAll, listBooks, requestPersistence, saveBook, setSetting, type Backup } from './storage/db';
 import { createEngine } from './tts';
 import {
   NEURAL_VOICES, isLatam, isNeural, neuralVoiceId, neuralVoiceName, sortVoices,
@@ -498,10 +498,14 @@ async function importFile(file: File, nativePath?: string) {
 /** nativePath: ruta del .zip ya copiado por Android («Abrir con»): el audio se copia directo, sin base64. */
 async function importAudiobook(file: File, nativePath?: string) {
   const p = importProgress(file.name);
-  const id = newId();
+  let id = newId();
+  let previous: BookMeta | undefined;
   try {
     const pkg = await openAudiobook(file);
     const m = pkg.manifest;
+    // Si ya estaba (p. ej. tras restaurar una copia o generar más partes), se reemplaza y conserva el progreso.
+    previous = books.find(b => b.format === 'audio' && b.title === (m.title || '') && b.totalChunks === m.chunks.length);
+    if (previous) id = previous.id;
     let done = 0;
     const total = file.size || 1;
     for (let i = 0; i < m.files.length; i++) {
@@ -529,6 +533,7 @@ async function importAudiobook(file: File, nativePath?: string) {
       position: 0, finished: false,
       duration: m.files.reduce((n, f) => n + f.duration, 0),
     };
+    if (previous) Object.assign(meta, { position: previous.position, finished: previous.finished, addedAt: previous.addedAt, bookmarks: previous.bookmarks });
     const valid = (m.sections ?? []).filter(s => s.chunk >= 0 && s.chunk < chunks.length);
     const minLevel = Math.min(...valid.map(s => s.level ?? 0), 0);
     const sections = valid.map(s => ({ title: s.title, chunk: s.chunk, level: (s.level ?? 0) - minLevel }));
@@ -543,7 +548,7 @@ async function importAudiobook(file: File, nativePath?: string) {
   } catch (err) {
     p.done();
     console.error(err);
-    await deleteAudio(id).catch(() => {});
+    if (!previous) await deleteAudio(id).catch(() => {});
     toast(`No pude importar el audiolibro: ${(err as Error).message ?? err}`, 7000);
   }
 }
@@ -601,6 +606,58 @@ function textControls(onChange: () => void) {
   ];
 }
 
+// ─────────────────────────── copia de seguridad ───────────────────────────
+const backupInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true } as never) as HTMLInputElement;
+document.body.append(backupInput);
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function saveBackup() {
+  try {
+    const data = await exportAll();
+    const json = JSON.stringify(data);
+    const d = new Date();
+    const name = `audiolibro-respaldo-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+    if (Capacitor.isNativePlatform()) {
+      const { shareFile } = await import('./tts/native');
+      await shareFile(name, utf8ToBase64(json), 'application/json');
+    } else {
+      const a = h('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: name } as never) as HTMLAnchorElement;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
+    await setSetting('lastBackup', Date.now());
+    toast(`Copia lista: ${data.books.length} libro${data.books.length === 1 ? '' : 's'}`);
+  } catch (err) {
+    toast(`No pude hacer la copia: ${(err as Error).message ?? err}`, 6000);
+  }
+}
+
+async function restoreBackup(file: File) {
+  try {
+    const data = JSON.parse(await file.text()) as Backup;
+    const r = await importAll(data);
+    await refreshBooks();
+    await loadStats();
+    const audio = data.books.filter(b => b.format === 'audio').length;
+    toast(`Restaurado: ${r.added} nuevo${r.added === 1 ? '' : 's'}, ${r.updated} actualizado${r.updated === 1 ? '' : 's'}` +
+      (audio ? '. Los audiolibros con voz grabada necesitan su .zip otra vez: al importarlo sigue donde ibas.' : ''), 7000);
+    void renderSettings();
+  } catch (err) {
+    toast(`No pude restaurar: ${(err as Error).message ?? err}`, 6000);
+  }
+}
+backupInput.addEventListener('change', () => {
+  const f = backupInput.files?.[0];
+  backupInput.value = '';
+  if (f) void restoreBackup(f);
+});
+
 async function renderSettings() {
   const body = $('settingsBody');
   const rerender = () => void renderSettings();
@@ -626,6 +683,11 @@ async function renderSettings() {
     h('div', { class: 'group' },
       setting('wand', '#7a3fd1', 'Crear un audiolibro con tu voz', 'Con Google Colab, gratis', null, () => openCloneSheet()),
       setting('download', '#2f7fd8', 'Importar un audiolibro', 'El .zip que generó Colab', null, () => fileInput.click()),
+    ),
+    h('p', { class: 'group-title', textContent: 'Copia de seguridad' }),
+    h('div', { class: 'group' },
+      setting('upload', '#3b82c4', 'Guardar copia', 'Libros, progreso, marcadores y ajustes. Guárdala en Drive.', null, () => void saveBackup()),
+      setting('restore', '#5a8f3c', 'Restaurar copia', 'Desde un archivo .json guardado antes', null, () => backupInput.click()),
     ),
     h('p', { class: 'group-title', textContent: 'Almacenamiento' }),
     h('div', { class: 'group' },

@@ -38,6 +38,7 @@ interface ReaderPlugin {
   checkPermissions(): Promise<{ notifications: string }>;
   requestPermissions(): Promise<{ notifications: string }>;
   releaseIncoming(): Promise<void>;
+  shareFile(o: { name: string; data: string; mime: string }): Promise<void>;
   copyIncomingAudio(o: { src: string; path: string; start: number; length: number }): Promise<void>;
   addListener(event: 'incomingFile', cb: (d: IncomingFile) => void): Promise<PluginListenerHandle>;
   addListener(event: 'progress', cb: (d: { bookId: string; index: number }) => void): Promise<PluginListenerHandle>;
@@ -57,6 +58,9 @@ export const incomingFiles = {
   listen: (cb: (d: IncomingFile) => void) => Reader.addListener('incomingFile', cb),
   release: () => Reader.releaseIncoming(),
 };
+
+/** Menú «Compartir» de Android con un archivo. */
+export const shareFile = (name: string, data: string, mime: string) => Reader.shareFile({ name, data, mime });
 
 /** Archivos de audio de los audiolibros grabados, guardados por el plugin en files/audiobooks. */
 export const nativeAudio = {

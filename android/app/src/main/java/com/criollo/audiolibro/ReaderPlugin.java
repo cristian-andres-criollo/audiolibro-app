@@ -410,6 +410,41 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         });
     }
 
+    /** Abre el menú «Compartir» de Android con un archivo (para guardar la copia de seguridad en Drive, etc.). */
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        String name = call.getString("name", "archivo");
+        String data = call.getString("data");
+        String mime = call.getString("mime", "application/octet-stream");
+        if (data == null) {
+            call.reject("Sin datos");
+            return;
+        }
+        getBridge().execute(() -> {
+            try {
+                File dir = new File(getContext().getCacheDir(), "compartir");
+                deleteTree(dir);
+                if (!dir.mkdirs()) throw new java.io.IOException("No se pudo crear " + dir);
+                File out = new File(dir, name.replaceAll("[/\\\\]", "_"));
+                try (FileOutputStream o = new FileOutputStream(out)) {
+                    o.write(Base64.decode(data, Base64.DEFAULT));
+                }
+                Uri uri = androidx.core.content.FileProvider.getUriForFile(getContext(),
+                        getContext().getPackageName() + ".fileprovider", out);
+                Intent send = new Intent(Intent.ACTION_SEND).setType(mime)
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .putExtra(Intent.EXTRA_TITLE, name)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(send, "Guardar la copia en…")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getContext().startActivity(chooser);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("No se pudo compartir: " + e.getMessage());
+            }
+        });
+    }
+
     /** Borra la carpeta de audio de un libro. */
     @PluginMethod
     public void deleteAudio(PluginCall call) {

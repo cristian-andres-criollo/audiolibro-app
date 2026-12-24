@@ -97,3 +97,46 @@ export async function getAudio(key: string): Promise<Blob | undefined> {
 export async function deleteAudioOf(bookId: string): Promise<void> {
   await wrap((await store('audio', 'readwrite')).delete(IDBKeyRange.bound(`${bookId}/`, `${bookId}/\uffff`)));
 }
+
+export interface Backup {
+  format: 'audiolibro-respaldo';
+  version: 1;
+  date: number;
+  books: BookMeta[];
+  content: BookContent[];
+  settings: [string, unknown][];
+}
+
+/** Todo lo de la biblioteca menos el audio grabado (ese se vuelve a traer con su .zip). */
+export async function exportAll(): Promise<Backup> {
+  const books = await listBooks();
+  const content = await wrap((await store('content')).getAll() as IDBRequest<BookContent[]>);
+  const st = await store('settings');
+  const keys = await wrap(st.getAllKeys());
+  const vals = await wrap((await store('settings')).getAll());
+  return { format: 'audiolibro-respaldo', version: 1, date: Date.now(), books, content, settings: keys.map((k, i) => [String(k), vals[i]]) };
+}
+
+/** Restaura una copia: agrega lo que falta y, si un libro ya está, se queda con el progreso más reciente. */
+export async function importAll(b: Backup): Promise<{ added: number; updated: number }> {
+  if (b?.format !== 'audiolibro-respaldo' || !Array.isArray(b.books)) throw new Error('Este archivo no es una copia de seguridad de Audiolibro.');
+  const contentById = new Map((b.content ?? []).map(c => [c.id, c]));
+  let added = 0, updated = 0;
+  for (const meta of b.books) {
+    const old = await getBook(meta.id);
+    if (!old) {
+      const c = contentById.get(meta.id);
+      if (!c) continue;
+      await saveBook(meta, c);
+      added++;
+    } else if ((meta.lastOpenedAt ?? 0) > (old.lastOpenedAt ?? 0) || (meta.bookmarks?.length ?? 0) > (old.bookmarks?.length ?? 0)) {
+      await saveBook({ ...old, position: meta.position, finished: meta.finished, lastOpenedAt: meta.lastOpenedAt,
+        bookmarks: meta.bookmarks ?? old.bookmarks, cover: old.cover ?? meta.cover });
+      updated++;
+    }
+  }
+  for (const [k, v] of b.settings ?? []) {
+    if (k !== 'bannerDismissed') await setSetting(k, v);
+  }
+  return { added, updated };
+}
