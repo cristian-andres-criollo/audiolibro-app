@@ -303,4 +303,58 @@ nb = {
     "cells": cells,
 }
 (here / "Audiolibro_voz_clonada.ipynb").write_text(json.dumps(nb, ensure_ascii=False, indent=1))
+
+# ─────────── cuaderno de mantenimiento: la voz del celular ───────────
+trainer = (here / "entrenar_voz_celular.py").read_text()
+cells2 = [
+    md("""
+# 📱 Entrenar la voz del celular
+
+Cuaderno de mantenimiento (lo corre quien administra el servidor, no el usuario de la app).
+Graba ~1.500 frases con la voz clonada (Chatterbox) y con ellas ajusta una voz Piper liviana que la app usa
+sin internet. Al final deja `voz_celular.tar.bz2` en Drive (`Audiolibros/voz_celular`) para subirlo al servidor:
+
+    curl -H "X-Clave: <clave>" --data-binary @voz_celular.tar.bz2 http://<servidor>:8765/voz-celular
+
+Usa GPU **L4**. Si Colab se desconecta, vuelve a correr la celda 2: sigue donde iba.
+"""),
+    py("%%writefile /content/audiolibro_colab.py\n" + code, hidden=True),
+    py("%%writefile /content/entrenar_voz_celular.py\n" + trainer, hidden=True),
+    py("""
+#@title 1. Preparar (Drive e instalación)
+import subprocess, sys, glob
+from google.colab import drive
+drive.mount("/content/drive")
+print(subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], capture_output=True, text=True).stdout)
+subprocess.run(["apt-get", "install", "-y", "-qq", "ffmpeg", "espeak-ng", "build-essential", "cmake", "ninja-build"], check=False)
+r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217",
+                    "torchvision==0.21.0", "pymupdf", "num2words", "soundfile", "onnx", "huggingface_hub"], capture_output=True, text=True)
+print(r.stdout[-1500:], r.stderr[-1500:])
+""", title=True),
+    py("""
+#@title 2. Entrenar (horas; se puede cortar y seguir)
+nombre_voz = "Mi voz"  #@param {type:"string"}
+frases = 1500  #@param {type:"integer"}
+epocas = 600  #@param {type:"integer"}
+import glob, subprocess, sys
+BASE = "/content/drive/MyDrive/Audiolibros"
+VOZ = (sorted(glob.glob(f"{BASE}/voces/{nombre_voz}.*")) or [""])[0]
+assert VOZ, f"No encontré la voz «{nombre_voz}» en {BASE}/voces"
+cmd = [sys.executable, "/content/entrenar_voz_celular.py", "--voz", VOZ, "--trabajo", f"{BASE}/voz_celular",
+       "--libros", f"{BASE}/libros", "--frases", str(frases), "--epocas", str(epocas)]
+p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+for line in p.stdout:
+    print(line, end="")
+print("Terminó con código", p.wait())
+""", title=True),
+    py("""
+#@title 3. Solo exportar (con lo entrenado hasta ahora)
+import subprocess, sys, glob
+BASE = "/content/drive/MyDrive/Audiolibros"
+VOZ = sorted(glob.glob(f"{BASE}/voces/*.*"))[0]
+subprocess.run([sys.executable, "/content/entrenar_voz_celular.py", "--voz", VOZ, "--trabajo", f"{BASE}/voz_celular", "--solo-exportar"])
+""", title=True),
+]
+nb2 = {**nb, "metadata": {**nb["metadata"], "colab": {"provenance": [], "gpuType": "L4"}}, "cells": cells2}
+(here / "Entrenar_voz_celular.ipynb").write_text(json.dumps(nb2, ensure_ascii=False, indent=1))
 print("ok")
