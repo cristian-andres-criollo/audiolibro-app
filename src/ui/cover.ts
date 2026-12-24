@@ -16,7 +16,7 @@ function hash(s: string): number {
   return n;
 }
 
-type BookLike = Pick<BookMeta, 'id' | 'title' | 'format'>;
+type BookLike = Pick<BookMeta, 'id' | 'title' | 'format'> & { cover?: string };
 
 /** Colores de la portada: los usa también el fondo del reproductor. */
 export function coverColors(book: BookLike): [string, string] {
@@ -35,6 +35,16 @@ export function coverEl(book: BookLike, size: 'sm' | 'md' | 'lg' = 'md'): HTMLEl
   el.style.setProperty('--ang', `${120 + (h % 60)}deg`);
   el.style.setProperty('--x', `${20 + (h % 50)}%`);
   el.style.setProperty('--y', `${15 + ((h >> 3) % 40)}%`);
+  if (book.cover) {
+    el.classList.add('has-img');
+    const img = document.createElement('img');
+    img.className = 'cv-img';
+    img.alt = '';
+    img.decoding = 'async';
+    img.src = book.cover;
+    el.append(img);
+    return el;
+  }
   if (size === 'sm') return el;
 
   const add = (cls: string, text = '') => {

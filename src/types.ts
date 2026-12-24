@@ -25,6 +25,8 @@ export interface BookMeta {
   finished: boolean;
   /** Audiolibros grabados: duración real en segundos a 1×. */
   duration?: number;
+  /** Portada real (JPEG en data URL): la del EPUB o la primera página del PDF. */
+  cover?: string;
   /** Marcadores que puso el usuario. */
   bookmarks?: Bookmark[];
 }
@@ -62,6 +64,8 @@ export interface ExtractResult {
   pageStarts: number[];
   pageCount: number;
   warnings: string[];
+  /** Portada (JPEG en data URL), si el archivo trae una. */
+  cover?: string;
 }
 
 export type ProgressFn = (done: number, total: number, label: string) => void;

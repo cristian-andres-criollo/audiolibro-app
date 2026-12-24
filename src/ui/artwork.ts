@@ -2,11 +2,23 @@ import type { BookMeta } from '../types';
 import { coverColors } from './cover';
 
 /** Dibuja la portada en un PNG cuadrado para la notificación y la pantalla de bloqueo. */
-export async function coverPng(book: Pick<BookMeta, 'id' | 'title' | 'format'>, size = 512): Promise<string> {
+export async function coverPng(book: Pick<BookMeta, 'id' | 'title' | 'format' | 'cover'>, size = 512): Promise<string> {
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const g = c.getContext('2d');
   if (!g) return '';
+  if (book.cover) {
+    // Portada real: se centra sobre un fondo borroso de la misma imagen.
+    const img = new Image();
+    img.src = book.cover;
+    await img.decode();
+    g.filter = 'blur(24px) brightness(.7)';
+    g.drawImage(img, -40, -40, size + 80, size + 80);
+    g.filter = 'none';
+    const h = size * 0.92, w = (h * img.width) / img.height;
+    g.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+    return c.toDataURL('image/png').split(',')[1] ?? '';
+  }
   const [a, b] = coverColors(book);
   const grad = g.createLinearGradient(0, 0, size, size);
   grad.addColorStop(0, a);

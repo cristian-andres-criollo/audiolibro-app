@@ -477,6 +477,7 @@ async function importFile(file: File, nativePath?: string) {
       totalChunks: res.chunks.length,
       totalChars: res.chunks.reduce((n, c) => n + c.length, 0),
       pageCount: res.pageCount,
+      cover: res.cover || undefined,
       addedAt: Date.now(), lastOpenedAt: Date.now(),
       position: 0, finished: false,
     };

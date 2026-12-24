@@ -2,6 +2,7 @@ import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { ExtractResult, ProgressFn, Section } from '../types';
 import { chunkParagraph, tidy } from './chunk';
+import { canvasToThumb } from './thumb';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -269,6 +270,7 @@ export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn): Pro
   let sections = await resolveOutline(doc, pageStarts);
   if (!sections.length) sections = dedupeSections(headingSections);
 
+  const cover = await renderCover(doc).catch(() => '');
   const meta = await doc.getMetadata().catch(() => null);
   const info = meta?.info as { Title?: string } | undefined;
   await task.destroy();
@@ -289,7 +291,25 @@ export async function extractPdf(data: ArrayBuffer, onProgress: ProgressFn): Pro
     pageStarts,
     pageCount,
     warnings,
+    cover,
   };
+}
+
+/** La primera página como portada. */
+async function renderCover(doc: pdfjs.PDFDocumentProxy): Promise<string> {
+  const page = await doc.getPage(1);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: 540 / base.width });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+  page.cleanup();
+  return canvasToThumb(canvas, canvas.width, canvas.height);
 }
 
 function dedupeSections(list: Section[]): Section[] {

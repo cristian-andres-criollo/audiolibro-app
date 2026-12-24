@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import type { ExtractResult, ProgressFn, Section } from '../types';
 import { chunkParagraph, tidy } from './chunk';
+import { blobToThumb } from './thumb';
 
 const BLOCK = new Set([
   'p', 'div', 'section', 'article', 'header', 'footer', 'aside', 'blockquote', 'li', 'ul', 'ol',
@@ -146,5 +147,23 @@ export async function extractEpub(data: ArrayBuffer, onProgress: ProgressFn): Pr
     }
   }
 
-  return { title, chunks, sections, pageStarts: [], pageCount: 0, warnings: [] };
+  const cover = await epubCover(zip, opf, manifest).catch(() => '');
+  return { title, chunks, sections, pageStarts: [], pageCount: 0, warnings: [], cover };
+}
+
+/** Busca la portada: EPUB 3 (properties="cover-image"), EPUB 2 (<meta name="cover">) o un archivo llamado cover. */
+async function epubCover(zip: JSZip, opf: Document, manifest: Map<string, { href: string; type: string }>): Promise<string> {
+  const items = byLocal(opf, 'item');
+  const isImg = (t: string | null) => !!t && t.startsWith('image/');
+  let href = items.find(i => /\bcover-image\b/.test(i.getAttribute('properties') || ''))?.getAttribute('href');
+  let entry = href ? [...manifest.values()].find(m => m.href.endsWith(decodeURIComponent(href!))) : undefined;
+  if (!entry) {
+    const id = byLocal(opf, 'meta').find(m => m.getAttribute('name') === 'cover')?.getAttribute('content');
+    const m = id ? manifest.get(id) : undefined;
+    if (m && isImg(m.type)) entry = m;
+  }
+  if (!entry) entry = [...manifest.entries()].find(([id, m]) => isImg(m.type) && /cover|portada/i.test(id + m.href))?.[1];
+  if (!entry) return '';
+  const blob = await zip.file(entry.href)?.async('blob');
+  return blob ? blobToThumb(new Blob([blob], { type: entry.type })) : '';
 }
