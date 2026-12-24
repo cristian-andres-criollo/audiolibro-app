@@ -512,17 +512,19 @@ class FakeTTS:
     """Voz simulada para probar todo sin GPU (tonos con la duración aproximada del texto)."""
     sr = SR
 
-    def generate(self, text: str, seed: int, exaggeration: float | None = None) -> np.ndarray:
+    def generate(self, text: str, seed: int, exaggeration: float | None = None, voice: int = 0) -> np.ndarray:
         rng = np.random.default_rng(seed)
         dur = max(0.4, len(text) / 15)
         t = np.arange(int(dur * SR)) / SR
-        tone = 0.2 * np.sin(2 * np.pi * (180 + 40 * rng.random()) * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t))
+        base = 180 if voice == 0 else 300
+        tone = 0.2 * np.sin(2 * np.pi * (base + 40 * rng.random()) * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t))
         pad = np.zeros(int(SR * 0.35), dtype=np.float32)
         return np.concatenate([pad, tone.astype(np.float32), pad])
 
 
 class ChatterboxVoice:
-    def __init__(self, model: str, voice_wav: Path, exaggeration: float, cfg: float, temperature: float):
+    def __init__(self, model: str, voice_wav: Path, exaggeration: float, cfg: float, temperature: float,
+                 dialog_wav: Path | None = None):
         import torch
 
         self.torch = torch
@@ -533,6 +535,11 @@ class ChatterboxVoice:
         self.sr = self.model.sr
         self.params = dict(exaggeration=exaggeration, cfg_weight=cfg, temperature=temperature)
         self.model.prepare_conditionals(str(voice_wav), exaggeration=exaggeration)
+        # Con una segunda voz para los diálogos se guardan las dos «huellas» y se cambia entre ellas.
+        self.conds = [self.model.conds]
+        if dialog_wav:
+            self.model.prepare_conditionals(str(dialog_wav), exaggeration=exaggeration)
+            self.conds.append(self.model.conds)
 
     @staticmethod
     def _load(kind: str, device: str):
@@ -562,7 +569,8 @@ class ChatterboxVoice:
                 print(f"No pude cargar el modelo latino ({e}). Uso el multilingüe V3: el acento lo toma de tu muestra.")
         return ChatterboxMultilingualTTS.from_pretrained(device=device, t3_model="v3")
 
-    def generate(self, text: str, seed: int, exaggeration: float | None = None) -> np.ndarray:
+    def generate(self, text: str, seed: int, exaggeration: float | None = None, voice: int = 0) -> np.ndarray:
+        self.model.conds = self.conds[min(voice, len(self.conds) - 1)]
         self.torch.manual_seed(seed)
         if self.torch.cuda.is_available():
             self.torch.cuda.manual_seed_all(seed)
@@ -611,12 +619,12 @@ def level(wav: np.ndarray, sr: int, target_db: float = -20.0) -> np.ndarray:
     return (wav * gain).astype(np.float32)
 
 
-def synth_chunk(tts, text: str, seed: int, exaggeration: float | None = None) -> np.ndarray:
+def synth_chunk(tts, text: str, seed: int, exaggeration: float | None = None, voice: int = 0) -> np.ndarray:
     """Genera un trozo y lo repite si sale demasiado corto o largo (señal de que la voz se enredó)."""
     expected = max(0.6, len(text) / 14.5)
     best, best_err = None, 1e9
     for attempt in range(3):
-        wav = trim(tts.generate(text, seed + attempt * 7919, exaggeration), tts.sr)
+        wav = trim(tts.generate(text, seed + attempt * 7919, exaggeration, voice), tts.sr)
         dur = len(wav) / tts.sr
         ratio = dur / expected
         err = abs(math.log(max(ratio, 1e-3)))
@@ -757,13 +765,17 @@ def build(args) -> None:
 
     voice_wav = work / "voz.wav" if args.trabajo else prepare_voice(Path(args.voz), work / "voz.wav")
     voice_hash = hashlib.sha1(voice_wav.read_bytes()).hexdigest()[:10]
+    dialog_wav = None
+    if args.voz_dialogos:
+        dialog_wav = work / "voz_dialogos.wav" if args.trabajo else prepare_voice(Path(args.voz_dialogos), work / "voz_dialogos.wav")
+    dialog_hash = hashlib.sha1(dialog_wav.read_bytes()).hexdigest()[:10] if dialog_wav else ""
     _tts: list = []
 
     def get_tts():
         # El modelo se carga solo cuando hace falta (con varios procesos, lo cargan ellos).
         if not _tts:
             _tts.append(FakeTTS() if args.simular else
-                        ChatterboxVoice(args.modelo, voice_wav, args.exageracion, args.cfg, args.temperatura))
+                        ChatterboxVoice(args.modelo, voice_wav, args.exageracion, args.cfg, args.temperatura, dialog_wav))
         return _tts[0]
 
     sr = SR
@@ -784,8 +796,13 @@ def build(args) -> None:
         # Los diálogos se leen con algo más de emoción que la narración.
         return min(1.0, args.exageracion + args.dialogos) if c.dialog and args.dialogos > 0 else None
 
+    def voice_for(c: Chunk) -> int:
+        return 1 if dialog_wav and c.dialog else 0
+
     def cache_file(c: Chunk) -> Path:
         extra = f"|d{args.dialogos}" if exag_for(c) is not None else ""
+        if voice_for(c):
+            extra += f"|v{dialog_hash}"
         return cache / (hashlib.sha1(f"{key_base}{extra}|{c.speech}".encode()).hexdigest() + ".flac")
 
     if args.trabajo:
@@ -801,7 +818,7 @@ def build(args) -> None:
                 continue
             key = cf.stem
             tts = get_tts()
-            wav = synth_chunk(tts, chunks[i].speech, int(key[:6], 16), exag_for(chunks[i]))
+            wav = synth_chunk(tts, chunks[i].speech, int(key[:6], 16), exag_for(chunks[i]), voice_for(chunks[i]))
             tmp = cf.with_suffix(f".{k}.tmp")
             sf.write(tmp, np.clip(wav, -1, 1), tts.sr, format="FLAC", subtype="PCM_16")
             os.replace(tmp, cf)
@@ -827,7 +844,7 @@ def build(args) -> None:
                 wav = sf.read(cf, dtype="float32")[0]
             else:
                 tts = get_tts()
-                wav = synth_chunk(tts, c.speech, int(key[:6], 16), exag_for(c))
+                wav = synth_chunk(tts, c.speech, int(key[:6], 16), exag_for(c), voice_for(c))
                 sf.write(cf, np.clip(wav, -1, 1), sr, format="FLAC", subtype="PCM_16")
             done_chars += len(c.speech)
             wav = level(wav, sr)
@@ -900,6 +917,7 @@ def main(argv=None):
     ap.add_argument("--conservar", action="store_true", help="no borra la caché al terminar")
     ap.add_argument("--simular", action="store_true", help="sin GPU: voz de prueba para revisar el armado")
     ap.add_argument("--dialogos", type=float, default=0.0, help="emoción extra en los diálogos (0 = igual que la narración)")
+    ap.add_argument("--voz-dialogos", default="", help="otra muestra de voz para lo que dicen los personajes")
     ap.add_argument("--procesos", type=int, default=1, help="procesos con el modelo en paralelo (2 suele ir más rápido)")
     ap.add_argument("--diccionario", default="", help="«Palabra = como se lee; …» o un archivo con una regla por línea")
     ap.add_argument("--trabajo", default="", help=argparse.SUPPRESS)

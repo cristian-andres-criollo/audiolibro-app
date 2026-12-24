@@ -47,17 +47,20 @@ def wav_bytes(wav: np.ndarray, sr: int) -> bytes:
 class Voces:
     """Varias copias del modelo en la GPU; cada pedido toma la que esté libre."""
 
-    def __init__(self, args, voice_wav: Path):
+    def __init__(self, args, voice_wav: Path, dialog_wav: Path | None = None):
         self.args = args
         self.pool: queue.Queue = queue.Queue()
         self.sr = ac.SR
         for i in range(args.instancias):
             print(f"Cargando la voz ({i + 1} de {args.instancias})…", flush=True)
             tts = ac.FakeTTS() if args.simular else ac.ChatterboxVoice(
-                args.modelo, voice_wav, args.exageracion, args.cfg, args.temperatura)
+                args.modelo, voice_wav, args.exageracion, args.cfg, args.temperatura, dialog_wav)
             self.sr = tts.sr
             self.pool.put(tts)
         h = hashlib.sha1(voice_wav.read_bytes()).hexdigest()[:10]
+        self.dialog = dialog_wav is not None
+        if dialog_wav:
+            h += "|v" + hashlib.sha1(dialog_wav.read_bytes()).hexdigest()[:10]
         self.key = f"vivo|{args.modelo}|{h}|{args.exageracion}|{args.cfg}|{args.temperatura}|{args.dialogos}|{args.simular}"
         self.cache = Path(args.cache)
         self.cache.mkdir(parents=True, exist_ok=True)
@@ -78,7 +81,8 @@ class Voces:
             try:
                 t = time.time()
                 exag = min(1.0, self.args.exageracion + self.args.dialogos) if dialogo else None
-                wav = ac.synth_chunk(tts, speech, int(clave[:8], 16) % 100000, exag)
+                es_dialogo = bool(ac.DIALOG_START.match(texto))
+                wav = ac.synth_chunk(tts, speech, int(clave[:8], 16) % 100000, exag, 1 if self.dialog and es_dialogo else 0)
                 wav = ac.level(wav, self.sr)
                 self.hechas += 1
                 self.segundos += time.time() - t
@@ -204,6 +208,7 @@ def main(argv=None):
     ap.add_argument("--cfg", type=float, default=0.5)
     ap.add_argument("--temperatura", type=float, default=0.8)
     ap.add_argument("--dialogos", type=float, default=0.15)
+    ap.add_argument("--voz-dialogos", default="", help="otra muestra de voz para los diálogos")
     ap.add_argument("--diccionario", default="")
     ap.add_argument("--instancias", type=int, default=2, help="copias del modelo atendiendo a la vez")
     ap.add_argument("--cache", default="vivo_cache")
@@ -216,7 +221,8 @@ def main(argv=None):
     work = Path(args.cache)
     work.mkdir(parents=True, exist_ok=True)
     voice_wav = ac.prepare_voice(Path(args.voz), work / "voz.wav")
-    voces = Voces(args, voice_wav)
+    dialog_wav = ac.prepare_voice(Path(args.voz_dialogos), work / "voz_dialogos.wav") if args.voz_dialogos else None
+    voces = Voces(args, voice_wav, dialog_wav)
     clave = secrets.token_urlsafe(18)
     server = ThreadingHTTPServer(("127.0.0.1" if not args.sin_tunel else "0.0.0.0", args.puerto),
                                  make_handler(voces, clave, args.nombre_voz))

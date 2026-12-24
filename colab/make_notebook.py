@@ -188,8 +188,19 @@ texto_de_prueba = ""  #@param {type:"string"}
 diccionario = ""  #@param {type:"string"}
 #@markdown **Diálogos más expresivos**: emoción extra para lo que dicen los personajes (líneas con raya «—»). 0 = igual que la narración.
 dialogos = 0.15  #@param {type:"slider", min:0.0, max:0.4, step:0.05}
+#@markdown **Otra voz para los diálogos** (opcional): el nombre de otra voz guardada en *Audiolibros → voces*
+#@markdown (súbela antes en el paso 2 con otro nombre). Lo que dicen los personajes sale con esa voz y la narración con la tuya.
+voz_dialogos = ""  #@param {type:"string"}
 AJUSTES = ["--modelo", modelo, "--exageracion", str(expresividad), "--cfg", str(ritmo), "--temperatura", str(variacion),
            "--dialogos", str(dialogos)]
+if voz_dialogos.strip():
+    _vd = "".join(ch if ch.isalnum() else "_" for ch in voz_dialogos.strip())
+    _hall = glob.glob(f"{VOCES}/{_vd}.*")
+    if _hall:
+        AJUSTES += ["--voz-dialogos", _hall[0]]
+        print("Diálogos con la voz:", os.path.basename(_hall[0]))
+    else:
+        print(f"⚠️ No encontré la voz «{voz_dialogos}» en Audiolibros/voces. Los diálogos irán con tu voz.")
 if diccionario.strip():
     AJUSTES += ["--diccionario", diccionario]
 prueba = ["--prueba", texto_de_prueba] if texto_de_prueba.strip() else ["--prueba"]
@@ -273,6 +284,8 @@ _ = correr(VIVO)
 - **Si ya generaste partes con diálogos en 0**: déjalo en 0 para ese libro; si lo cambias, se vuelven a generar los diálogos.
 - **Se inventa palabras o repite**: baja *Variación* a 0.6. El programa ya repite solo las frases que salen raras.
 - **Nombres mal leídos**: escríbelos en *Diccionario* (paso 4), por ejemplo `Celes = Séles`.
+- **Dos voces**: para que los diálogos los lea otra persona, sube su muestra en el paso 2 con otro nombre
+  (por ejemplo `Narradora`), vuelve a subir la tuya, y en el paso 4 escribe ese nombre en *Otra voz para los diálogos*.
 - **Más rápido**: usa GPU L4 y deja *Procesos en paralelo* en `auto`. Si sale «out of memory», pon `1`.
 - **Colab gratis** da varias horas de GPU al día. Para libros largos genera por partes (`1-5`, luego `6-10`…) y al final
   deja *partes* vacío: junta todo sin volver a generar lo que ya está.
