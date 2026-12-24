@@ -1133,6 +1133,7 @@ async function renderSettings() {
     h('div', { class: 'group' },
       setting('voice', '#e0533d', 'Voz', 'La que lee tus documentos', voiceName, () => void openVoiceSheet()),
       setting('speed', '#d98a1c', 'Velocidad', 'Se aplica a todos los libros', `${+rate.toFixed(2)}×`, () => openRateSheet()),
+      engine.setAmbient ? setting('moon', '#3a5fc8', 'Sonido de fondo', 'Lluvia, fogata u olas debajo de la voz', AMBIENTS.find(a => a[0] === ambientKind)?.[1] ?? 'Ninguno', () => openAmbientSheet()) : null,
       setting('text', '#2f9e7a', 'Pronunciación', 'Cómo leer nombres raros y siglas', pronRules.length ? String(pronRules.length) : '', () => openPronSheet()),
     ),
     h('p', { class: 'group-title', textContent: 'Apariencia' }),
@@ -1977,7 +1978,36 @@ $('btnVoice').addEventListener('click', async () => {
   await openVoiceSheet();
 });
 
-// Temporizador para dormir
+// Temporizador para dormir y sonido de fondo
+let sleepSmooth = true;
+const AMBIENTS: [string, string][] = [['', 'Ninguno'], ['lluvia', 'Lluvia'], ['fogata', 'Fogata'], ['olas', 'Olas del mar'], ['ruido', 'Ruido suave']];
+let ambientKind = '';
+let ambientVol = 0.25;
+
+function openAmbientSheet() {
+  const grid = h('div', { class: 'opt-grid' });
+  for (const [k, label] of AMBIENTS) {
+    grid.append(btn(`opt${ambientKind === k ? ' on' : ''}`, [label], async () => {
+      ambientKind = k;
+      await setSetting('ambient', k);
+      await engine.setAmbient?.(k, ambientVol);
+      openAmbientSheet();
+    }));
+  }
+  const slider = h('input', { type: 'range', min: '0.05', max: '0.6', step: '0.05', value: String(ambientVol) } as never) as HTMLInputElement;
+  const paint = () => slider.style.setProperty('--p', `${((+slider.value - 0.05) / 0.55) * 100}%`);
+  paint();
+  slider.addEventListener('input', () => { paint(); ambientVol = +slider.value; void engine.setAmbient?.(ambientKind, ambientVol); });
+  slider.addEventListener('change', () => void setSetting('ambientVol', ambientVol));
+  const nodes: Node[] = [
+    h('h3', { textContent: 'Sonido de fondo' }),
+    h('p', { class: 'hint', textContent: 'Suena bajito debajo de la voz mientras escuchas, y se apaga al pausar.' }),
+    grid,
+  ];
+  if (ambientKind) nodes.push(h('div', { class: 'setting-block' }, h('strong', { textContent: 'Volumen del fondo' }), slider));
+  openSheet(...nodes);
+}
+
 function nextSectionStart(index: number): number {
   const s = topSections().find(x => x.chunk > index);
   return s ? s.chunk : -1;
@@ -1986,7 +2016,7 @@ function nextSectionStart(index: number): number {
 $('btnSleep').addEventListener('click', () => {
   const grid = h('div', { class: 'opt-grid' });
   const set = async (label: string, minutes: number, endOfChapter = false) => {
-    await engine.setSleepTimer(minutes);
+    await engine.setSleepTimer(minutes, sleepSmooth);
     await engine.setStopAt(endOfChapter ? nextSectionStart(current) : -1);
     sleepLabel = label;
     sleepEndsAt = minutes ? Date.now() + minutes * 60_000 : 0;
@@ -2008,6 +2038,13 @@ $('btnSleep').addEventListener('click', () => {
   const nodes: Node[] = [h('h3', { textContent: 'Temporizador' }), h('p', { class: 'hint', textContent: 'Para dormirte escuchando sin perder el lugar.' }), grid];
   if (nextSectionStart(current) > 0) nodes.push(h('div', { style: 'height:.6rem' } as never), btn('btn ghost block', ['Al terminar este capítulo'], () => set('Fin cap.', 0, true)));
   if (sleepLabel) nodes.push(h('div', { style: 'height:.5rem' } as never), btn('btn danger block', ['Desactivar'], () => set('', 0)));
+  const smooth = btn(`toggle-row${sleepSmooth ? ' on' : ''}`, [h('span', { class: 'grow', textContent: 'Bajar el volumen poco a poco al final' }), h('span', { class: 'switch' })], async () => {
+    sleepSmooth = !sleepSmooth;
+    smooth.classList.toggle('on', sleepSmooth);
+    await setSetting('sleepSmooth', sleepSmooth);
+  });
+  nodes.push(h('div', { style: 'height:.8rem' } as never), smooth);
+  if (engine.setAmbient) nodes.push(btn('btn ghost block', [iconEl('moon', 18), `Sonido de fondo: ${AMBIENTS.find(a => a[0] === ambientKind)?.[1] ?? 'ninguno'}`], () => openAmbientSheet()));
   openSheet(...nodes);
 });
 
@@ -2123,6 +2160,9 @@ async function start() {
   quality = await getSetting('quality', 6);
   viewMode = await getSetting<'text' | 'cover'>('viewMode', 'cover');
   bannerDismissed = await getSetting('bannerDismissed', false);
+  sleepSmooth = await getSetting('sleepSmooth', true);
+  ambientKind = await getSetting('ambient', '');
+  ambientVol = await getSetting('ambientVol', 0.25);
   pronRules = await getSetting<PronRule[]>('lexicon', []);
   setLexicon(pronRules);
   colabTopic = await getSetting('colabTopic', '');

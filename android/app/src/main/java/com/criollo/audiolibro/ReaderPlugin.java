@@ -603,7 +603,16 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     @PluginMethod
     public void setSleepTimer(PluginCall call) {
         Double minutes = call.getDouble("minutes", 0.0);
-        withService(call, s -> { s.setSleepTimer(minutes != null ? minutes : 0); call.resolve(); });
+        boolean smooth = Boolean.TRUE.equals(call.getBoolean("smooth", true));
+        withService(call, s -> { s.setSleepTimer(minutes != null ? minutes : 0, smooth); call.resolve(); });
+    }
+
+    /** Sonido de fondo debajo de la voz. */
+    @PluginMethod
+    public void setAmbient(PluginCall call) {
+        String kind = call.getString("kind", "");
+        float volume = call.getFloat("volume", 0.25f);
+        withService(call, s -> { s.setAmbient(kind, volume); call.resolve(); });
     }
 
     @PluginMethod

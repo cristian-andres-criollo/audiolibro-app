@@ -67,6 +67,15 @@ final class NeuralSpeaker {
     private OfflineTts tts;
     private int sampleRate = 44100;
     private AudioTrack track;
+    private volatile float volume = 1f;
+
+    /** Volumen de la voz (0–1): lo usa el temporizador para bajarlo poco a poco. */
+    void setVolume(float v) {
+        volume = v;
+        synchronized (this) {
+            if (track != null) track.setVolume(v);
+        }
+    }
     private Thread genThread;
     private Thread playThread;
     private volatile boolean buffering = false;
@@ -313,6 +322,7 @@ final class NeuralSpeaker {
                         .setBufferSizeInBytes(Math.max(min, sampleRate * 4 / 2))
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build();
+                track.setVolume(volume);
             }
             return track;
         }

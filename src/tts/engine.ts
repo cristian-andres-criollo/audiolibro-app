@@ -85,7 +85,9 @@ export interface Engine {
   setRate(rate: number): Promise<void>;
   setVoice(voiceId: string | null): Promise<void>;
   /** Pausa automática a los N minutos (0 = desactivar). */
-  setSleepTimer(minutes: number): Promise<void>;
+  setSleepTimer(minutes: number, smooth?: boolean): Promise<void>;
+  /** Sonido de fondo: lluvia, fogata, olas, ruido o '' (ninguno). */
+  setAmbient?(kind: string, volume: number): Promise<void>;
   /** Pausa al llegar a este fragmento (fin de capítulo). -1 = desactivar. */
   setStopAt(index: number): Promise<void>;
   /** Estado real (el servicio nativo pudo seguir leyendo con la app cerrada). */

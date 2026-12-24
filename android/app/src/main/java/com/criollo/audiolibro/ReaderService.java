@@ -127,6 +127,19 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
     private boolean resumeOnFocusGain = false;
     private boolean noisyRegistered = false;
     private final Runnable sleepRunnable = () -> pauseInternal("sleep");
+    /** Temporizador suave: los últimos segundos el volumen baja poco a poco. */
+    private static final long FADE_MS = 30_000;
+    private long sleepAt = 0;
+    private float fade = 1f;
+    private final Runnable fadeRunnable = new Runnable() {
+        @Override public void run() {
+            long left = sleepAt - System.currentTimeMillis();
+            if (sleepAt == 0 || left <= 0) return;
+            setFade(Math.max(0.08f, (float) left / FADE_MS));
+            main.postDelayed(this, 500);
+        }
+    };
+    private final Ambient ambient = new Ambient();
 
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -187,6 +200,8 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         };
         neural = new NeuralSpeaker(this, callbacks);
         remote = new RemoteSpeaker(this, callbacks);
+        SharedPreferences ap = getSharedPreferences(PREFS, MODE_PRIVATE);
+        ambient.set(ap.getString("ambient", ""), ap.getFloat("ambient_vol", 0.25f));
         // El reproductor de archivos llama en el hilo principal: sin post, para no desordenar inicio y fin.
         files = new FilePlayer(this, new NeuralSpeaker.Callbacks() {
             @Override public void onStart(String tag, int index) { onUtteranceStart(tag + SEP + index); }
@@ -270,6 +285,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         }
         neural.release();
         remote.release();
+        ambient.release();
         files.release();
         releaseFocus();
         if (wakeLock.isHeld()) wakeLock.release();
@@ -420,6 +436,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
             if (text == null || text.trim().isEmpty()) text = " ";
             Bundle params = new Bundle();
             params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, fade);
             tts.speak(text, first ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, params, generation + SEP + q);
             first = false;
             queuedUpTo = q;
@@ -513,6 +530,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         session.setActive(true);
         startForegroundCompat();
         speakFrom(index);
+        ambient.play();
         updateSessionAndNotification();
         notifyState(true, "user");
     }
@@ -531,6 +549,10 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         unregisterNoisy();
         if (!"focus".equals(reason) || !resumeOnFocusGain) releaseFocus();
         main.removeCallbacks(sleepRunnable);
+        main.removeCallbacks(fadeRunnable);
+        sleepAt = 0;
+        ambient.pause();
+        setFade(1f);
         savePosition();
         if (foreground) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
@@ -565,9 +587,35 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
         if (playing) speakFrom(index);
     }
 
-    void setSleepTimer(double minutes) {
+    void setSleepTimer(double minutes) { setSleepTimer(minutes, true); }
+
+    void setSleepTimer(double minutes, boolean smooth) {
         main.removeCallbacks(sleepRunnable);
-        if (minutes > 0) main.postDelayed(sleepRunnable, (long) (minutes * 60_000));
+        main.removeCallbacks(fadeRunnable);
+        sleepAt = 0;
+        setFade(1f);
+        if (minutes > 0) {
+            long ms = (long) (minutes * 60_000);
+            main.postDelayed(sleepRunnable, ms);
+            if (smooth) {
+                sleepAt = System.currentTimeMillis() + ms;
+                main.postDelayed(fadeRunnable, Math.max(0, ms - FADE_MS));
+            }
+        }
+    }
+
+    private void setFade(float f) {
+        fade = f;
+        neural.setVolume(f);
+        remote.setVolume(f);
+        files.setVolume(f);
+        ambient.setFade(f);
+    }
+
+    /** Sonido de fondo: "lluvia", "fogata", "olas", "ruido" o "" (ninguno). */
+    void setAmbient(String kind, float volume) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ambient", kind).putFloat("ambient_vol", volume).apply();
+        ambient.set(kind, volume);
     }
 
     void setStopAt(int i) { stopAt = i; }

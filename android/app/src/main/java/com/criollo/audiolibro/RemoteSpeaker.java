@@ -52,6 +52,14 @@ final class RemoteSpeaker {
     private int failures = 0;
 
     private AudioTrack track;
+    private volatile float volume = 1f;
+
+    void setVolume(float v) {
+        volume = v;
+        synchronized (this) {
+            if (track != null) track.setVolume(v);
+        }
+    }
     private int trackRate = 0;
     private Thread playThread;
     private final Thread[] workers = new Thread[WORKERS];
@@ -382,6 +390,7 @@ final class RemoteSpeaker {
                         .setBufferSizeInBytes(Math.max(min * 4, rate))
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build();
+                track.setVolume(volume);
                 trackRate = rate;
             }
             t = track;

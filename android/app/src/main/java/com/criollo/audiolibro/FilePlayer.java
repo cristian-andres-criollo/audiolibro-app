@@ -31,6 +31,12 @@ class FilePlayer {
     private double[] chunkStart = new double[0];
 
     @Nullable private MediaPlayer mp;
+    private float volume = 1f;
+
+    void setVolume(float v) {
+        volume = v;
+        if (mp != null) mp.setVolume(v, v);
+    }
     private int openFile = -1;
     private int current = -1;
     private String tag = "";
@@ -132,6 +138,7 @@ class FilePlayer {
             return true;
         });
         mp = p;
+        mp.setVolume(volume, volume);
         openFile = file;
     }
 

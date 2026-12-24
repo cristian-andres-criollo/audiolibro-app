@@ -22,7 +22,8 @@ interface ReaderPlugin {
   seek(o: { index: number }): Promise<void>;
   setRate(o: { rate: number }): Promise<void>;
   setVoice(o: { voice: string | null }): Promise<void>;
-  setSleepTimer(o: { minutes: number }): Promise<void>;
+  setSleepTimer(o: { minutes: number; smooth?: boolean }): Promise<void>;
+  setAmbient(o: { kind: string; volume: number }): Promise<void>;
   setStopAt(o: { index: number }): Promise<void>;
   getState(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openTtsSettings(): Promise<void>;
@@ -135,7 +136,8 @@ export class NativeEngine implements Engine {
   seek(index: number) { return Reader.seek({ index }); }
   setRate(rate: number) { return Reader.setRate({ rate }); }
   setVoice(voice: string | null) { return Reader.setVoice({ voice }); }
-  setSleepTimer(minutes: number) { return Reader.setSleepTimer({ minutes }); }
+  setSleepTimer(minutes: number, smooth = true) { return Reader.setSleepTimer({ minutes, smooth }); }
+  setAmbient(kind: string, volume: number) { return Reader.setAmbient({ kind, volume }); }
   setStopAt(index: number) { return Reader.setStopAt({ index }); }
   state() { return Reader.getState(); }
   openVoiceSettings() { return Reader.openTtsSettings(); }
