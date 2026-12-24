@@ -15,6 +15,7 @@ import { coverColors, coverEl } from './ui/cover';
 import { $, bar, btn, clock, h, haptic, humanDuration, hydrateIcons, newId, toast } from './ui/dom';
 import { iconEl, type IconName } from './ui/icons';
 import { coverPng } from './ui/artwork';
+import { groupSeries, nextInSeries } from './ui/series';
 import { lastWeek, loadStats, streak, tickListening, todaySeconds } from './ui/stats';
 
 const COLAB_URL = 'https://colab.research.google.com/github/cristian-andres-criollo/audiolibro-app/blob/fase-1-app-android/colab/Audiolibro_voz_clonada.ipynb';
@@ -24,7 +25,7 @@ const CHARS_PER_SEC = 13;
 
 // ─────────────────────────── estado ───────────────────────────
 type Tab = 'home' | 'library' | 'settings';
-type Filter = 'all' | 'progress' | 'new' | 'done' | 'audio';
+type Filter = 'all' | 'progress' | 'new' | 'done' | 'audio' | 'series';
 type Sort = 'recent' | 'title' | 'progress' | 'added';
 type Theme = 'system' | 'dark' | 'light' | 'sepia';
 
@@ -290,8 +291,10 @@ async function startDownload() {
 }
 
 // ─────────────────────────── biblioteca ───────────────────────────
-const FILTERS: [Filter, string][] = [['all', 'Todos'], ['progress', 'Escuchando'], ['new', 'Sin empezar'], ['done', 'Terminados'], ['audio', 'Voz grabada']];
+const FILTERS: [Filter, string][] = [['all', 'Todos'], ['progress', 'Escuchando'], ['new', 'Sin empezar'], ['done', 'Terminados'], ['audio', 'Voz grabada'], ['series', 'Series']];
 const SORTS: [Sort, string][] = [['recent', 'Recientes'], ['added', 'Agregados'], ['title', 'Título'], ['progress', 'Progreso']];
+
+let inSeries = new Set<string>();
 
 function filterBooks(): BookMeta[] {
   const q = norm(libQuery.trim());
@@ -300,6 +303,7 @@ function filterBooks(): BookMeta[] {
     if (libFilter === 'new' && !isNew(b)) return false;
     if (libFilter === 'done' && !b.finished) return false;
     if (libFilter === 'audio' && b.format !== 'audio') return false;
+    if (libFilter === 'series' && !inSeries.has(b.id)) return false;
     return !q || norm(b.title).includes(q) || norm(b.fileName).includes(q);
   });
   const by: Record<Sort, (a: BookMeta, b: BookMeta) => number> = {
@@ -316,7 +320,11 @@ function renderLibrary() {
   const counts: Record<Filter, number> = {
     all: books.length, progress: books.filter(inProgress).length, new: books.filter(isNew).length,
     done: books.filter(b => b.finished).length, audio: books.filter(b => b.format === 'audio').length,
+    series: 0,
   };
+  const series = groupSeries(books);
+  inSeries = new Set(series.flatMap(g => g.books.map(b => b.id)));
+  counts.series = series.length;
   $('libChips').replaceChildren(...FILTERS.filter(([f]) => f === 'all' || counts[f] > 0 || f === libFilter).map(([f, label]) =>
     btn(`chip${libFilter === f ? ' on' : ''}`, [label, h('small', { textContent: String(counts[f]) })], () => {
       libFilter = f;
@@ -335,6 +343,28 @@ function renderLibrary() {
     : libQuery ? `Nada coincide con “${libQuery}”.` : 'No hay documentos en esta categoría.';
 
   const box = $('libList');
+  if (libFilter === 'series') {
+    const q = norm(libQuery.trim());
+    const shown = series.filter(g => !q || norm(g.name).includes(q) || g.books.some(b => norm(b.title).includes(q)));
+    empty.hidden = shown.length > 0;
+    if (!shown.length) empty.textContent = 'Cuando tengas varios volúmenes de una saga (por ejemplo «Volumen 1», «Volumen 2»), aparecen aquí juntos y en orden.';
+    $('libResult').textContent = '';
+    box.className = 'series-list';
+    box.replaceChildren(...shown.map(g => {
+      const done = g.books.filter(b => b.finished).length;
+      const next = g.books.find(b => !b.finished) ?? g.books[0];
+      return h('section', { class: 'series' },
+        h('div', { class: 'series-head' },
+          h('div', { class: 'grow' }, h('h3', { textContent: g.name }),
+            h('p', { class: 'meta', textContent: `${g.books.length} volúmenes · ${done ? `${done} terminado${done > 1 ? 's' : ''}` : 'sin terminar'}` })),
+          btn('btn primary sm', [iconEl('play', 16), done === g.books.length ? 'Repetir' : 'Seguir'], () => void openBook(next.id)),
+        ),
+        bar((done / g.books.length) * 100),
+        h('div', { class: 'shelf' }, ...g.books.map(b => bookCard(b))),
+      );
+    }));
+    return;
+  }
   box.className = libLayout === 'grid' ? 'grid' : 'rows';
   box.replaceChildren(...list.map(b => libLayout === 'grid' ? bookCard(b) : bookRow(b)));
 }
@@ -1550,7 +1580,18 @@ function attachEngine() {
       playing = e.playing;
       tickListening(playing);
       if (!playing) { buffering = false; pausedAt = Date.now(); }
-      if (e.reason === 'ended') { toast('Terminaste el libro'); if (book) { book.finished = true; void saveBook(book); } }
+      if (e.reason === 'ended') {
+        if (book) { book.finished = true; void saveBook(book); }
+        const next = book ? nextInSeries(book, books) : null;
+        if (next) {
+          openSheet(
+            h('h3', { textContent: '¡Terminaste este volumen!' }),
+            h('p', { class: 'hint', textContent: 'El siguiente de la serie ya está en tu biblioteca.' }),
+            h('div', { class: 'sheet-book' }, coverEl(next, 'md'), h('div', {}, h('strong', { textContent: next.title }), h('p', { class: 'meta', textContent: bookStatus(next) }))),
+            btn('btn primary block', [iconEl('play', 18), 'Escuchar el siguiente'], async () => { closeSheet(); await openBook(next.id); await togglePlay(); }),
+          );
+        } else toast('Terminaste el libro');
+      }
       else if (e.reason === 'sleep') { toast('Pausado por el temporizador'); sleepLabel = ''; }
       else if (e.reason === 'focus') toast('Pausado: otra app está usando el audio');
       else if (e.reason === 'noisy') toast('Pausado: se desconectaron los audífonos');
