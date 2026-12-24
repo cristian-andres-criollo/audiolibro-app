@@ -40,7 +40,12 @@ interface ReaderPlugin {
   releaseIncoming(): Promise<void>;
   shareFile(o: { name: string; data: string; mime: string }): Promise<void>;
   savedPosition(o: { bookId: string }): Promise<{ index: number }>;
-  setColab(o: { url: string; key: string }): Promise<void>;
+  setColab(o: { url: string; key: string; voz: string }): Promise<void>;
+  prefetchColab(o: { from: number; to: number }): Promise<{ total: number; pending: number }>;
+  cancelColabPrefetch(): Promise<void>;
+  colabCacheInfo(o: { from: number; to: number }): Promise<{ bytes: number; have: number; total: number }>;
+  clearColabCache(): Promise<void>;
+  addListener(event: 'colabPrefetch', cb: (d: { done: number; total: number; finished?: boolean; failed?: number; cancelled?: boolean }) => void): Promise<PluginListenerHandle>;
   forgetPosition(o: { bookId: string; index: number }): Promise<void>;
   ocr(o: { image: string }): Promise<{ lines: { text: string; top: number; height: number }[]; width: number }>;
   copyIncomingAudio(o: { src: string; path: string; start: number; length: number }): Promise<void>;
@@ -84,6 +89,7 @@ export class NativeEngine implements Engine {
     await Reader.addListener('progress', d => this.emit({ type: 'progress', index: d.index }));
     await Reader.addListener('buffering', d => this.emit({ type: 'buffering', buffering: d.buffering }));
     await Reader.addListener('download', d => this.emit({ type: 'download', done: d.done, total: d.total }));
+    await Reader.addListener('colabPrefetch', d => this.emit({ type: 'prefetch', ...d }));
     await Reader.addListener('state', d =>
       this.emit({ type: 'state', playing: d.playing, reason: d.reason as never, message: d.message }),
     );
@@ -131,7 +137,11 @@ export class NativeEngine implements Engine {
   setStopAt(index: number) { return Reader.setStopAt({ index }); }
   state() { return Reader.getState(); }
   openVoiceSettings() { return Reader.openTtsSettings(); }
-  setColab(url: string, key: string) { return Reader.setColab({ url, key }); }
+  setColab(url: string, key: string, voz: string) { return Reader.setColab({ url, key, voz }); }
+  prefetchColab(from: number, to: number) { return Reader.prefetchColab({ from, to }); }
+  cancelColabPrefetch() { return Reader.cancelColabPrefetch(); }
+  colabCacheInfo(from: number, to: number) { return Reader.colabCacheInfo({ from, to }); }
+  clearColabCache() { return Reader.clearColabCache(); }
   async savedPosition(bookId: string) { return (await Reader.savedPosition({ bookId }).catch(() => ({ index: -1 }))).index; }
   forgetPosition(bookId: string, index: number) { return Reader.forgetPosition({ bookId, index }).catch(() => undefined); }
   async neuralStatus(model = NEURAL_MODEL): Promise<NeuralStatus> {

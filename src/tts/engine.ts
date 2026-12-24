@@ -70,6 +70,7 @@ export type EngineEvent =
   | { type: 'progress'; index: number }
   | { type: 'buffering'; buffering: boolean }
   | { type: 'download'; done: number; total: number }
+  | { type: 'prefetch'; done: number; total: number; finished?: boolean; failed?: number; cancelled?: boolean }
   | { type: 'state'; playing: boolean; reason?: 'ended' | 'sleep' | 'focus' | 'noisy' | 'error' | 'user'; message?: string };
 
 /** Motor de lectura: el nativo de Android o el del navegador. */
@@ -91,7 +92,12 @@ export interface Engine {
   state(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openVoiceSettings?(): Promise<void>;
   /** Colab que genera la voz clonada en vivo (solo en la app de Android). */
-  setColab?(url: string, key: string): Promise<void>;
+  setColab?(url: string, key: string, voz: string): Promise<void>;
+  /** Guarda en el celular las frases [from, to) del libro abierto con la voz de Colab. */
+  prefetchColab?(from: number, to: number): Promise<{ total: number; pending: number }>;
+  cancelColabPrefetch?(): Promise<void>;
+  colabCacheInfo?(from: number, to: number): Promise<{ bytes: number; have: number; total: number }>;
+  clearColabCache?(): Promise<void>;
   /** Posición guardada por el lector nativo (sigue al widget y Android Auto). -1 si no hay. */
   savedPosition?(bookId: string): Promise<number>;
   /** Fija (index ≥ 0) u olvida (index -1, libro borrado) la posición nativa. */

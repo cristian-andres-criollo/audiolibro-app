@@ -186,7 +186,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
             }
         };
         neural = new NeuralSpeaker(this, callbacks);
-        remote = new RemoteSpeaker(callbacks);
+        remote = new RemoteSpeaker(this, callbacks);
         // El reproductor de archivos llama en el hilo principal: sin post, para no desordenar inicio y fin.
         files = new FilePlayer(this, new NeuralSpeaker.Callbacks() {
             @Override public void onStart(String tag, int index) { onUtteranceStart(tag + SEP + index); }
@@ -573,6 +573,7 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
     void setStopAt(int i) { stopAt = i; }
 
     String getBookId() { return bookId; }
+    String[] getChunks() { return chunks; }
     int getIndex() { return index; }
     boolean isPlaying() { return playing; }
 
@@ -637,8 +638,9 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
     }
 
     /** Dirección y clave del Colab que genera la voz en vivo. */
-    void setColab(String url, String key) {
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("colab_url", url).putString("colab_key", key).apply();
+    void setColab(String url, String key, String voz) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("colab_url", url).putString("colab_key", key)
+                .putString("colab_voz", voz).apply();
         if (playing && useRemote) speakFrom(index);
     }
 

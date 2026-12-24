@@ -574,7 +574,108 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     public void setColab(PluginCall call) {
         String url = call.getString("url", "");
         String key = call.getString("key", "");
-        withService(call, s -> { s.setColab(url, key); call.resolve(); });
+        String voz = call.getString("voz", "");
+        withService(call, s -> { s.setColab(url, key, voz); call.resolve(); });
+    }
+
+    private final AtomicBoolean prefetchCancelled = new AtomicBoolean(false);
+    private volatile boolean prefetching = false;
+
+    /**
+     * Pide al Colab las frases [from, to) del libro abierto y las guarda en el celular,
+     * para escucharlas después sin internet. Avisa el avance con el evento "colabPrefetch".
+     */
+    @PluginMethod
+    public void prefetchColab(PluginCall call) {
+        if (prefetching) {
+            call.reject("Ya se está preparando otra parte");
+            return;
+        }
+        final int from = call.getInt("from", 0);
+        final int toReq = call.getInt("to", -1);
+        withService(call, s -> {
+            final String[] chunks = s.getChunks();
+            final int to = toReq < 0 ? chunks.length : Math.min(toReq, chunks.length);
+            android.content.SharedPreferences p = getContext().getSharedPreferences("reader", Context.MODE_PRIVATE);
+            final String url = p.getString("colab_url", "");
+            final String key = p.getString("colab_key", "");
+            final java.util.List<Integer> todo = new java.util.ArrayList<>();
+            for (int i = Math.max(0, from); i < to; i++) if (!RemoteSpeaker.isCached(getContext(), chunks[i])) todo.add(i);
+            prefetching = true;
+            prefetchCancelled.set(false);
+            final int total = to - Math.max(0, from);
+            final java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger(total - todo.size());
+            final java.util.concurrent.atomic.AtomicInteger failed = new java.util.concurrent.atomic.AtomicInteger(0);
+            final java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
+            JSObject r = new JSObject();
+            r.put("total", total);
+            r.put("pending", todo.size());
+            call.resolve(r);
+            final int workers = 3;
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers);
+            for (int w = 0; w < workers; w++) {
+                new Thread(() -> {
+                    try {
+                        int k;
+                        while (!prefetchCancelled.get() && failed.get() < 5 && (k = next.getAndIncrement()) < todo.size()) {
+                            try {
+                                RemoteSpeaker.obtain(getContext(), url, key, chunks[todo.get(k)]);
+                                done.incrementAndGet();
+                            } catch (Exception e) {
+                                failed.incrementAndGet();
+                            }
+                            JSObject d = new JSObject();
+                            d.put("done", done.get());
+                            d.put("total", total);
+                            notifyListeners("colabPrefetch", d);
+                        }
+                    } finally {
+                        latch.countDown();
+                    }
+                }, "colab-preparar").start();
+            }
+            new Thread(() -> {
+                try { latch.await(); } catch (InterruptedException ignored) { }
+                RemoteSpeaker.trimCache(getContext());
+                prefetching = false;
+                JSObject d = new JSObject();
+                d.put("done", done.get());
+                d.put("total", total);
+                d.put("finished", true);
+                d.put("cancelled", prefetchCancelled.get());
+                d.put("failed", failed.get());
+                notifyListeners("colabPrefetch", d);
+            }, "colab-preparar-fin").start();
+        });
+    }
+
+    @PluginMethod
+    public void cancelColabPrefetch(PluginCall call) {
+        prefetchCancelled.set(true);
+        call.resolve();
+    }
+
+    /** Cuánto ocupa lo guardado de la voz de Colab, y cuántas frases del libro abierto ya están. */
+    @PluginMethod
+    public void colabCacheInfo(PluginCall call) {
+        final int from = call.getInt("from", 0);
+        final int to = call.getInt("to", -1);
+        withService(call, s -> new Thread(() -> {
+            String[] chunks = s.getChunks();
+            int end = to < 0 ? chunks.length : Math.min(to, chunks.length);
+            int have = 0;
+            for (int i = Math.max(0, from); i < end; i++) if (RemoteSpeaker.isCached(getContext(), chunks[i])) have++;
+            JSObject r = new JSObject();
+            r.put("bytes", RemoteSpeaker.cacheBytes(getContext()));
+            r.put("have", have);
+            r.put("total", Math.max(0, end - Math.max(0, from)));
+            call.resolve(r);
+        }).start());
+    }
+
+    @PluginMethod
+    public void clearColabCache(PluginCall call) {
+        new Thread(() -> { RemoteSpeaker.clearCache(getContext()); call.resolve(); }).start();
     }
 
     /** Posición que guardó el servicio (también al escuchar desde el widget o Android Auto). -1 si no hay. */

@@ -31,7 +31,10 @@ final class RemoteSpeaker {
     private static final int WORKERS = 3;
 
     private final NeuralSpeaker.Callbacks cb;
+    private final android.content.Context ctx;
     private final Object lock = new Object();
+    /** Lo ya generado queda en el celular: así se puede escuchar sin internet. */
+    static final long CACHE_LIMIT = 2L * 1024 * 1024 * 1024;
 
     private String[] chunks = new String[0];
     private String tag = "";
@@ -54,8 +57,90 @@ final class RemoteSpeaker {
     private final Thread[] workers = new Thread[WORKERS];
     private volatile boolean buffering = false;
 
-    RemoteSpeaker(NeuralSpeaker.Callbacks cb) {
+    RemoteSpeaker(android.content.Context ctx, NeuralSpeaker.Callbacks cb) {
+        this.ctx = ctx.getApplicationContext();
         this.cb = cb;
+    }
+
+    // ───────────── caché en el celular ─────────────
+
+    static java.io.File cacheDir(android.content.Context ctx) {
+        java.io.File d = new java.io.File(ctx.getFilesDir(), "colab_cache");
+        if (!d.isDirectory() && !d.mkdirs()) Log.w(TAG, "No se pudo crear " + d);
+        return d;
+    }
+
+    /** La voz (nombre que da el Colab) y el texto identifican cada frase. */
+    static java.io.File cacheFile(android.content.Context ctx, String text) {
+        String voice = ctx.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE).getString("colab_voz", "");
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1");
+            byte[] h = md.digest((voice + "|" + (text == null ? "" : text.trim())).getBytes(StandardCharsets.UTF_8));
+            StringBuilder b = new StringBuilder();
+            for (byte x : h) b.append(String.format("%02x", x));
+            return new java.io.File(cacheDir(ctx), b + ".wav");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static boolean isCached(android.content.Context ctx, String text) {
+        return cacheFile(ctx, text).isFile();
+    }
+
+    static long cacheBytes(android.content.Context ctx) {
+        long n = 0;
+        java.io.File[] fs = cacheDir(ctx).listFiles();
+        if (fs != null) for (java.io.File f : fs) n += f.length();
+        return n;
+    }
+
+    static void clearCache(android.content.Context ctx) {
+        java.io.File[] fs = cacheDir(ctx).listFiles();
+        if (fs != null) for (java.io.File f : fs) if (!f.delete()) Log.w(TAG, "No se pudo borrar " + f);
+    }
+
+    /** Si pasa del límite, borra lo más viejo. */
+    static void trimCache(android.content.Context ctx) {
+        java.io.File[] fs = cacheDir(ctx).listFiles();
+        if (fs == null) return;
+        long total = 0;
+        for (java.io.File f : fs) total += f.length();
+        if (total <= CACHE_LIMIT) return;
+        java.util.Arrays.sort(fs, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (java.io.File f : fs) {
+            if (total <= CACHE_LIMIT * 9 / 10) break;
+            total -= f.length();
+            if (!f.delete()) Log.w(TAG, "No se pudo borrar " + f);
+        }
+    }
+
+    /** Pide una frase al Colab (o la saca de la caché) y la guarda. Devuelve los bytes WAV. */
+    static byte[] obtain(android.content.Context ctx, String base, String key, String text) throws Exception {
+        java.io.File f = cacheFile(ctx, text);
+        if (f.isFile()) {
+            byte[] d = readAll(f);
+            if (!f.setLastModified(System.currentTimeMillis())) Log.v(TAG, "touch");
+            return d;
+        }
+        if (base == null || base.isEmpty()) throw new java.io.IOException("sin conexión al Colab");
+        byte[] d = download(base, key, text);
+        java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(tmp)) {
+            o.write(d);
+        }
+        if (!tmp.renameTo(f)) Log.w(TAG, "No se pudo guardar " + f);
+        return d;
+    }
+
+    private static byte[] readAll(java.io.File f) throws java.io.IOException {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream((int) f.length());
+            byte[] b = new byte[65536];
+            int n;
+            while ((n = in.read(b)) > 0) buf.write(b, 0, n);
+            return buf.toByteArray();
+        }
     }
 
     void start(String[] chunks, int from, String url, String key, float speed, String tag) {
@@ -183,6 +268,10 @@ final class RemoteSpeaker {
     }
 
     private short[] fetch(String base, String key, String text) throws Exception {
+        return parseWav(obtain(ctx, base, key, text));
+    }
+
+    private static byte[] download(String base, String key, String text) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(base + "/frase").openConnection();
         c.setConnectTimeout(15000);
         c.setReadTimeout(120000); // una frase larga puede tardar en una GPU lenta
@@ -208,7 +297,7 @@ final class RemoteSpeaker {
         } finally {
             c.disconnect();
         }
-        return parseWav(buf.toByteArray());
+        return buf.toByteArray();
     }
 
     /** WAV PCM 16 bits mono, como lo manda servidor_colab.py. */

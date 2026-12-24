@@ -104,7 +104,7 @@ async function findColab(announce = false): Promise<boolean> {
       if (st) {
         colab = { url: c.url, key: c.key, voz: st.voz, ok: true, checkedAt: Date.now() };
         await setSetting('colab', colab);
-        await engine.setColab?.(c.url, c.key);
+        await engine.setColab?.(c.url, c.key, st.voz);
         if (announce) toast(`Conectado al Colab: ${st.voz}`);
         return true;
       }
@@ -129,6 +129,97 @@ async function connectColabCode(code: string) {
   }
   colab = { ...c, voz: 'Voz clonada', ok: false, checkedAt: 0 };
   await findColab(true);
+}
+
+// ─────────── voz de Colab sin internet ───────────
+let prefetch: { done: number; total: number; label: string } | null = null;
+
+function rangeFor(kind: 'chapter' | 'next3' | 'book'): [number, number] {
+  if (!content) return [0, 0];
+  const n = content.chunks.length;
+  if (kind === 'book') return [current, n];
+  const tops = topSections();
+  const after = tops.filter(s => s.chunk > current);
+  const stop = kind === 'chapter' ? after[0]?.chunk : after[2]?.chunk;
+  return [current, stop ?? n];
+}
+
+async function startPrefetch(kind: 'chapter' | 'next3' | 'book', label: string) {
+  if (!engine.prefetchColab) return;
+  if (!colab?.ok && !(await findColab())) { toast('Enciende la celda 6 de Colab para preparar el audio.', 5000); return; }
+  const [from, to] = rangeFor(kind);
+  try {
+    const r = await engine.prefetchColab(from, to);
+    prefetch = { done: r.total - r.pending, total: r.total, label };
+    if (!r.pending) { prefetch = null; toast('Eso ya estaba guardado: se puede escuchar sin internet.'); return; }
+    openOfflineSheet();
+  } catch (err) {
+    toast((err as Error).message);
+  }
+}
+
+async function openOfflineSheet() {
+  if (!content || !book) return;
+  const [cf, ct] = rangeFor('chapter');
+  const info = await engine.colabCacheInfo?.(cf, ct).catch(() => null);
+  const opts: [('chapter' | 'next3' | 'book'), string, string][] = [
+    ['chapter', 'Lo que queda de este capítulo', 'Rápido'],
+    ['next3', 'Este capítulo y los 2 siguientes', 'Unos minutos'],
+    ['book', 'Todo lo que falta del libro', 'Puede tardar horas'],
+  ];
+  const nodes: Node[] = [
+    h('h3', { textContent: 'Escuchar sin internet' }),
+    h('p', { class: 'hint', textContent: 'Con wifi, el Colab genera las frases y quedan guardadas en el celular. Luego suenan aunque no haya señal o Colab esté apagado.' }),
+  ];
+  if (prefetch) {
+    const pct = prefetch.total ? (prefetch.done / prefetch.total) * 100 : 0;
+    const b = bar(pct);
+    (b.firstChild as HTMLElement).dataset.pfBar = '';
+    nodes.push(h('div', { class: 'dl-card' },
+      h('p', { data: { pfText: '' }, textContent: prefetchText() } as never), b,
+      btn('btn ghost sm', ['Cancelar'], async () => { await engine.cancelColabPrefetch?.(); }),
+    ));
+  } else {
+    const list = h('ul', { class: 'list' });
+    for (const [kind, label, sub] of opts) {
+      list.append(h('li', {}, btn('item', [iconEl('download', 22), h('span', { class: 'grow' }, h('strong', { textContent: label }), h('small', { textContent: sub }))],
+        () => void startPrefetch(kind, label))));
+    }
+    nodes.push(list);
+  }
+  if (info) {
+    nodes.push(h('p', { class: 'hint', textContent: `Este capítulo: ${info.have} de ${info.total} frases guardadas · en total ocupa ${Math.round(info.bytes / 1048576)} MB (máx. 2 GB; lo más viejo se borra solo).` }));
+    if (info.bytes > 0) nodes.push(btn('link-btn', ['Borrar todo lo guardado'], async () => {
+      if (!confirm('¿Borrar el audio de Colab guardado en el celular?')) return;
+      await engine.clearColabCache?.();
+      closeSheet();
+      toast('Borrado');
+    }));
+  }
+  openSheet(...nodes);
+  sheetKind = 'offline';
+}
+
+function prefetchText() {
+  if (!prefetch) return '';
+  return `${prefetch.label}: ${prefetch.done} de ${prefetch.total} frases`;
+}
+
+function onPrefetch(e: { done: number; total: number; finished?: boolean; failed?: number; cancelled?: boolean }) {
+  if (e.finished) {
+    const label = prefetch?.label ?? '';
+    prefetch = null;
+    if (e.cancelled) toast('Preparación cancelada');
+    else if (e.failed) toast(`Se guardaron ${e.done} de ${e.total} frases. El Colab dejó de responder; vuelve a intentarlo.`, 6000);
+    else toast(`Listo para escuchar sin internet: ${label.toLowerCase()}.`, 4500);
+    if (sheetKind === 'offline') void openOfflineSheet();
+    return;
+  }
+  if (!prefetch) prefetch = { done: e.done, total: e.total, label: 'Preparando' };
+  prefetch.done = e.done;
+  prefetch.total = e.total;
+  document.querySelectorAll<HTMLElement>('[data-pf-bar]').forEach(el => { el.style.width = `${(e.done / Math.max(1, e.total)) * 100}%`; });
+  document.querySelectorAll<HTMLElement>('[data-pf-text]').forEach(el => { el.textContent = prefetchText(); });
 }
 
 function openColabSheet() {
@@ -626,6 +717,11 @@ function openBookMenu(b: BookMeta) {
         closeSheet();
         await refreshBooks();
       }),
+      engine.kind === 'native' && b.format !== 'audio' && voiceId === COLAB_VOICE ? item('download', 'Guardar voz de Colab para escuchar sin internet', async () => {
+        closeSheet();
+        if (book?.id !== b.id) await openBook(b.id, { show: false });
+        openOfflineSheet();
+      }) : null,
       item('check', b.finished ? 'Marcar como no terminado' : 'Marcar como terminado', async () => {
         b.finished = !b.finished;
         await saveBook(b);
@@ -1683,6 +1779,9 @@ function buildVoiceSheet(): Node[] {
       `Hola, soy ${colab.voz}. Así leo tus libros en vivo desde Colab.`);
     row.append(btn('icon-btn', [iconEl('gear', 18)], e => { e.stopPropagation(); openColabSheet(); }, 'Ajustes de la voz de Colab'));
     nodes.push(h('div', { class: 'list' }, row));
+    if (book && content && book.format !== 'audio') {
+      nodes.push(btn('btn ghost block', [iconEl('download', 18), 'Guardar para escuchar sin internet'], () => void openOfflineSheet()));
+    }
   } else {
     nodes.push(h('div', { class: 'dl-card' },
       h('p', { textContent: colab ? 'El Colab no está encendido. Corre la celda 6 del cuaderno y búscalo otra vez.' :
@@ -1805,6 +1904,8 @@ function attachEngine() {
     } else if (e.type === 'buffering') {
       buffering = e.buffering;
       updatePlayer();
+    } else if (e.type === 'prefetch') {
+      onPrefetch(e);
     } else if (e.type === 'download') {
       dlProgress = e.total ? e.done / e.total : 0;
       updateDownloadUI();
@@ -1895,7 +1996,7 @@ async function start() {
   await refreshModels();
   if (neural.installed) await engine.setQuality(quality);
   if (engine.kind === 'native' && colab) {
-    await engine.setColab?.(colab.url, colab.key);
+    await engine.setColab?.(colab.url, colab.key, colab.voz);
     if (voiceId === COLAB_VOICE) void findColab();
   }
 
