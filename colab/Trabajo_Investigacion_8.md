@@ -126,3 +126,5 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     dueño: dejar 0 (rápido, igual que antes) o aceptar que se regeneren los diálogos de las partes 1-2.
   - Celda 2: la muestra se guarda en `Audiolibros/voces/<nombre_voz>.<ext>`. Si el campo de Drive está vacío y ya
     existe una voz con ese nombre, la usa sin pedir subir nada.
+- **2026-12-24 (nube, 3)**: celda 5 con `aviso_ntfy` (opcional): al terminar o detenerse manda una notificación
+  a `https://ntfy.sh/<tema>` (el dueño instala la app ntfy y se suscribe al tema). Solo se envía el mensaje de estado.

@@ -212,9 +212,27 @@ if procesos == "auto":
     n = 1 if not mem else (2 if float(mem) < 20000 else 3)
     procesos = str(max(1, min(n, int(ram // 5))))
 print("Procesos en paralelo:", procesos)
+#@markdown **Aviso al celular** (opcional): instala la app gratis **ntfy** en el celular, suscríbete a un tema con un nombre
+#@markdown difícil de adivinar (por ejemplo `audiolibro-cristian-7f3k`) y escríbelo aquí. Te llega una notificación al terminar.
+aviso_ntfy = ""  #@param {type:"string"}
+import time as _t
+_inicio = _t.time()
 extra = (["--partes", partes] if partes.strip() else []) + ["--procesos", procesos]
-if correr(BASE + AJUSTES + extra) == 0:
+_codigo = correr(BASE + AJUSTES + extra)
+if _codigo == 0:
     print("\\n📱 En el celular: Drive → Audiolibros → toca el .zip → Abrir con → Audiolibro.")
+if aviso_ntfy.strip():
+    import urllib.request
+    _min = round((_t.time() - _inicio) / 60)
+    _msg = (f"Listo en {_min} min. Está en Drive → Audiolibros." if _codigo == 0
+            else f"Se detuvo tras {_min} min (código {_codigo}). Vuelve a ejecutar el paso 5: sigue donde iba.")
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            "https://ntfy.sh/" + aviso_ntfy.strip(), data=_msg.encode(), method="POST",
+            headers={"Title": "Audiolibro listo" if _codigo == 0 else "Audiolibro: se detuvo", "Tags": "headphones"}), timeout=15)
+        print("🔔 Aviso enviado al celular.")
+    except Exception as e:
+        print("No pude enviar el aviso:", e)
 """, title=True),
     md("""
 ### Consejos
