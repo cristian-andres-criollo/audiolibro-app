@@ -42,6 +42,11 @@ interface ReaderPlugin {
   shareFile(o: { name: string; data: string; mime: string }): Promise<void>;
   savedPosition(o: { bookId: string }): Promise<{ index: number }>;
   setColab(o: { url: string; key: string; voz: string }): Promise<void>;
+  setServer(o: { url: string; key: string }): Promise<void>;
+  http(o: HttpOpts): Promise<{ status: number; data: string }>;
+  downloadFile(o: { url: string; headers?: Record<string, string>; name: string }): Promise<{ path: string; size: number }>;
+  deleteDownload(o: { path: string }): Promise<void>;
+  addListener(event: 'fileDownload', cb: (d: { name: string; done: number; total: number }) => void): Promise<PluginListenerHandle>;
   prefetchColab(o: { from: number; to: number }): Promise<{ total: number; pending: number }>;
   cancelColabPrefetch(): Promise<void>;
   colabCacheInfo(o: { from: number; to: number }): Promise<{ bytes: number; have: number; total: number }>;
@@ -60,6 +65,15 @@ interface ReaderPlugin {
 export interface IncomingFile { path?: string; name?: string; type?: string | null; error?: string; text?: string; images?: string[] }
 
 const Reader = registerPlugin<ReaderPlugin>('Reader');
+
+export interface HttpOpts { url: string; method?: string; headers?: Record<string, string>; body?: string; bodyBase64?: string; responseBase64?: boolean; timeout?: number }
+/** Red desde Android (el navegador de la app no deja hablar con http:// del servidor de la casa). */
+export const nativeNet = {
+  http: (o: HttpOpts) => Reader.http(o),
+  download: (o: { url: string; headers?: Record<string, string>; name: string }) => Reader.downloadFile(o),
+  remove: (path: string) => Reader.deleteDownload({ path }),
+  onDownload: (cb: (d: { name: string; done: number; total: number }) => void) => Reader.addListener('fileDownload', cb),
+};
 
 /**
  * Avisa cada vez que llega un archivo por «Abrir con» / «Compartir», también el que abrió la app.
@@ -142,6 +156,7 @@ export class NativeEngine implements Engine {
   state() { return Reader.getState(); }
   openVoiceSettings() { return Reader.openTtsSettings(); }
   setColab(url: string, key: string, voz: string) { return Reader.setColab({ url, key, voz }); }
+  setServer(url: string, key: string) { return Reader.setServer({ url, key }); }
   prefetchColab(from: number, to: number) { return Reader.prefetchColab({ from, to }); }
   cancelColabPrefetch() { return Reader.cancelColabPrefetch(); }
   colabCacheInfo(from: number, to: number) { return Reader.colabCacheInfo({ from, to }); }

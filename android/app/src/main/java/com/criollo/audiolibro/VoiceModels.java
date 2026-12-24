@@ -45,12 +45,19 @@ final class VoiceModels {
     static final String PIPER_ALD = "piper-es-mx-ald";
     private static final String TTS_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/";
 
+    /** Tu voz: Piper ajustada con la voz clonada; la entrega el servidor de la casa. */
+    static final String PIPER_PROPIA = "piper-propia";
+    /** Servidor de la casa (lo fija la app); para bajar la voz propia con su clave. */
+    static volatile String serverUrl = "";
+    static volatile String serverKey = "";
+
     static boolean isPiper(String model) {
-        return PIPER_CLAUDE.equals(model) || PIPER_ALD.equals(model);
+        return PIPER_CLAUDE.equals(model) || PIPER_ALD.equals(model) || PIPER_PROPIA.equals(model);
     }
 
     /** Nombre del archivo .onnx dentro de la carpeta del modelo. */
     static String piperOnnx(String model) {
+        if (PIPER_PROPIA.equals(model)) return "propia.onnx";
         return PIPER_CLAUDE.equals(model) ? "es_MX-claude-high.onnx" : "es_MX-ald-medium.onnx";
     }
 
@@ -58,6 +65,7 @@ final class VoiceModels {
         if (SUPERTONIC.equals(model)) return SUPERTONIC_URL;
         if (PIPER_CLAUDE.equals(model)) return TTS_BASE + "vits-piper-es_MX-claude-high.tar.bz2";
         if (PIPER_ALD.equals(model)) return TTS_BASE + "vits-piper-es_MX-ald-medium.tar.bz2";
+        if (PIPER_PROPIA.equals(model)) return serverUrl.isEmpty() ? null : serverUrl + "/voz-celular";
         return null;
     }
 
@@ -109,7 +117,7 @@ final class VoiceModels {
     static void download(Context ctx, String model, Progress progress, AtomicBoolean cancelled) throws IOException {
         String source = url(model);
         if (source == null) {
-            throw new IOException("Modelo desconocido: " + model);
+            throw new IOException(PIPER_PROPIA.equals(model) ? "Conecta primero tu servidor" : "Modelo desconocido: " + model);
         }
         String[] wantedFiles = files(model);
         File finalDir = dir(ctx, model);
@@ -211,6 +219,7 @@ final class VoiceModels {
             c.setConnectTimeout(20_000);
             c.setReadTimeout(60_000);
             c.setRequestProperty("User-Agent", "Audiolibro-Android");
+            if (!serverUrl.isEmpty() && current.startsWith(serverUrl)) c.setRequestProperty("X-Clave", serverKey);
             int code = c.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = c.getHeaderField("Location");

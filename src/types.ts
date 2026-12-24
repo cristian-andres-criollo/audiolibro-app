@@ -45,7 +45,7 @@ export interface BookContent {
   sections: Section[];
   /** pageStarts[i] = primer fragmento de la página i+1 (solo PDF). */
   pageStarts: number[];
-  /** Solo en audiolibros grabados (voz clonada en Colab). */
+  /** Solo en audiolibros grabados con tu voz. */
   audio?: AudioInfo;
 }
 

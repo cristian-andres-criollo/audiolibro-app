@@ -157,3 +157,22 @@ El `.audiolibro.zip` se importa en la app con el botón **+**.
     5. Pedir al dueño que en la app elija esa voz y escuche 2–3 min: ¿hay pausas entre frases? Si hay, probar `copias = 3`.
     6. Dejarlo 30–60 min corriendo con la pestaña abierta y anotar si Colab corta la sesión.
     7. Anotar aquí cualquier error (túnel que no abre, CUDA out of memory con 2–3 copias, etc.).
+- **2026-12-24 (nube, 6)**: **el usuario ya no usa Colab**. Todo se hace desde la app; Colab desapareció de la interfaz.
+  - Nuevo `servidor/` (ver `servidor/LEEME.md`): servidor de la casa del dueño (Linux **sin GPU**, por **Tailscale**).
+    Recibe libros de la app, los graba con Chatterbox en CPU, arma el `.audiolibro.zip` y la app lo baja sola y
+    convierte el libro (mismo id y progreso). La muestra de voz la sube la app. Probado aquí con `--simular`.
+  - Nuevo `colab/Entrenar_voz_celular.ipynb` (+ `entrenar_voz_celular.py`): Chatterbox graba ~1.500 frases con la
+    voz clonada y se ajusta Piper es_MX «ald» medium (piper1-gpl, `--model.warmstart_ckpt`, espeak `es-419`,
+    600 épocas ≈ 6–8 h en L4, se reanuda solo desde Drive). Exporta `voz_celular.tar.bz2` (propia.onnx con los
+    metadatos de sherpa copiados del ald original + tokens.txt) en `Drive/Audiolibros/voz_celular`.
+  - **PENDIENTE PARA LA SESIÓN LOCAL (en orden):**
+    1. Instalar el servidor en el server del dueño (SSH desde el PC): `bash servidor/instalar.sh <código>`.
+       El código lo ve el dueño en la app: Ajustes → Mi servidor (pedírselo). Revisar que torch CPU y Chatterbox
+       carguen en CPU (`journalctl -u audiolibro -f`); si `from_pretrained(device="cpu")` falla por `map_location`,
+       arreglarlo en `ChatterboxVoice._load`. Anotar la velocidad (`/estado` → `velocidad`, 1 = tiempo real).
+    2. Pedir al dueño que suba su nota de voz desde la app (Tu voz → Elegir nota de voz).
+    3. Correr `Entrenar_voz_celular.ipynb` en Colab (L4) con esa voz (está en Drive `Audiolibros/voces`; si no,
+       bajarla del servidor `~/audiolibro-datos/voz/`). Revisar los IDs de Gutenberg (`GUTENBERG` en el .py):
+       los puse de memoria; si alguno falla, cambiarlo por otro libro en español de dominio público.
+    4. Subir `voz_celular.tar.bz2` al servidor con el `curl` de `servidor/LEEME.md`. La app la ofrece sola.
+    5. Escuchar la voz del celular: si suena metálica, entrenar más épocas (sigue desde el último punto).

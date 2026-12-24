@@ -62,6 +62,7 @@ export function neuralVoiceName(id: string | null): string | null {
   const model = voiceModel(id);
   const latam = LATAM_VOICES.find(v => v.model === model);
   if (latam) return latam.name;
+  if (model === 'piper-propia') return 'Tu voz';
   const sid = Number(id!.split(':').pop());
   return NEURAL_VOICES.find(v => v.sid === sid)?.name ?? null;
 }
@@ -95,6 +96,8 @@ export interface Engine {
   openVoiceSettings?(): Promise<void>;
   /** Colab que genera la voz clonada en vivo (solo en la app de Android). */
   setColab?(url: string, key: string, voz: string): Promise<void>;
+  /** Servidor de la casa: de ahí se baja tu voz del celular. */
+  setServer?(url: string, key: string): Promise<void>;
   /** Guarda en el celular las frases [from, to) del libro abierto con la voz de Colab. */
   prefetchColab?(from: number, to: number): Promise<{ total: number; pending: number }>;
   cancelColabPrefetch?(): Promise<void>;

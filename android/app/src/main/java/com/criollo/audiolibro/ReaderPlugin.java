@@ -64,6 +64,9 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
     @Override
     public void load() {
         Context ctx = getContext();
+        android.content.SharedPreferences sp = ctx.getSharedPreferences("reader", Context.MODE_PRIVATE);
+        VoiceModels.serverUrl = sp.getString("server_url", "");
+        VoiceModels.serverKey = sp.getString("server_key", "");
         ctx.bindService(new Intent(ctx, ReaderService.class), connection, Context.BIND_AUTO_CREATE);
         // La app se abrió desde «Abrir con Audiolibro» estando cerrada.
         handleIncoming(getActivity().getIntent());
@@ -630,6 +633,149 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
             r.put("playing", s.isPlaying());
             call.resolve(r);
         });
+    }
+
+    // ─────────── servidor de la casa ───────────
+
+    @PluginMethod
+    public void setServer(PluginCall call) {
+        String url = call.getString("url", "");
+        String key = call.getString("key", "");
+        VoiceModels.serverUrl = url == null ? "" : url.replaceAll("/+$", "");
+        VoiceModels.serverKey = key == null ? "" : key;
+        getContext().getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
+                .putString("server_url", VoiceModels.serverUrl).putString("server_key", VoiceModels.serverKey).apply();
+        call.resolve();
+    }
+
+    /**
+     * Pedido HTTP desde el lado nativo: el navegador de la app no deja hablar con http:// (el servidor
+     * de la casa por Tailscale). Cuerpo como texto o base64; respuesta como texto o base64.
+     */
+    @PluginMethod
+    public void http(PluginCall call) {
+        final String url = call.getString("url", "");
+        final String method = call.getString("method", "GET");
+        final JSObject headers = call.getObject("headers", new JSObject());
+        final String body = call.getString("body");
+        final String bodyBase64 = call.getString("bodyBase64");
+        final boolean asBase64 = Boolean.TRUE.equals(call.getBoolean("responseBase64", false));
+        final int timeout = call.getInt("timeout", 30000);
+        new Thread(() -> {
+            java.net.HttpURLConnection c = null;
+            try {
+                c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setRequestMethod(method);
+                c.setConnectTimeout(Math.min(timeout, 15000));
+                c.setReadTimeout(timeout);
+                java.util.Iterator<String> it = headers.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    c.setRequestProperty(k, headers.getString(k));
+                }
+                byte[] out = bodyBase64 != null ? Base64.decode(bodyBase64, Base64.DEFAULT)
+                        : body != null ? body.getBytes(java.nio.charset.StandardCharsets.UTF_8) : null;
+                if (out != null) {
+                    c.setDoOutput(true);
+                    c.setFixedLengthStreamingMode(out.length);
+                    try (java.io.OutputStream os = c.getOutputStream()) { os.write(out); }
+                }
+                int code = c.getResponseCode();
+                InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                if (in != null) {
+                    byte[] b = new byte[1 << 15];
+                    int n;
+                    while ((n = in.read(b)) > 0) buf.write(b, 0, n);
+                    in.close();
+                }
+                JSObject r = new JSObject();
+                r.put("status", code);
+                r.put("data", asBase64 && code < 400 ? Base64.encodeToString(buf.toByteArray(), Base64.NO_WRAP)
+                        : new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("No hay conexión con el servidor (" + e.getClass().getSimpleName() + ")");
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }, "http").start();
+    }
+
+    private final AtomicBoolean fileDownloadCancelled = new AtomicBoolean(false);
+
+    /** Descarga un archivo grande a la caché (p. ej. el audiolibro grabado), con avance y reanudación. */
+    @PluginMethod
+    public void downloadFile(PluginCall call) {
+        final String url = call.getString("url", "");
+        final JSObject headers = call.getObject("headers", new JSObject());
+        final String name = call.getString("name", "descarga.zip").replaceAll("[^A-Za-z0-9._-]", "_");
+        fileDownloadCancelled.set(false);
+        new Thread(() -> {
+            File dir = new File(getContext().getCacheDir(), "descargas");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            File part = new File(dir, name + ".part");
+            File done = new File(dir, name);
+            java.net.HttpURLConnection c = null;
+            try {
+                long have = part.isFile() ? part.length() : 0;
+                c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(60000);
+                java.util.Iterator<String> it = headers.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    c.setRequestProperty(k, headers.getString(k));
+                }
+                if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                int code = c.getResponseCode();
+                if (code == 200) have = 0;
+                else if (code != 206) throw new java.io.IOException("el servidor respondió " + code);
+                long total = have + Math.max(0, c.getContentLengthLong());
+                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(part, have > 0)) {
+                    byte[] b = new byte[1 << 16];
+                    int n;
+                    long got = have, last = 0;
+                    while ((n = in.read(b)) > 0) {
+                        if (fileDownloadCancelled.get()) throw new java.io.IOException("cancelado");
+                        out.write(b, 0, n);
+                        got += n;
+                        if (got - last > 1 << 20) {
+                            last = got;
+                            JSObject d = new JSObject();
+                            d.put("name", name);
+                            d.put("done", got);
+                            d.put("total", total);
+                            notifyListeners("fileDownload", d);
+                        }
+                    }
+                }
+                //noinspection ResultOfMethodCallIgnored
+                done.delete();
+                if (!part.renameTo(done)) throw new java.io.IOException("no se pudo guardar");
+                JSObject r = new JSObject();
+                r.put("path", done.getAbsolutePath());
+                r.put("size", done.length());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("No se pudo descargar: " + e.getMessage());
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }, "descarga").start();
+    }
+
+    @PluginMethod
+    public void deleteDownload(PluginCall call) {
+        String path = call.getString("path", "");
+        File f = new File(path);
+        File dir = new File(getContext().getCacheDir(), "descargas");
+        if (f.getAbsolutePath().startsWith(dir.getAbsolutePath())) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+        call.resolve();
     }
 
     /** Descarga una página web (sin las restricciones del navegador) para leer el artículo. */
