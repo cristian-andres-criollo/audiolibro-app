@@ -791,20 +791,28 @@ public class ReaderService extends MediaBrowserServiceCompat implements TextToSp
 
     @Override
     public void onLoadChildren(String parentId, Result<List<MediaBrowserCompat.MediaItem>> result) {
-        List<MediaBrowserCompat.MediaItem> items = new ArrayList<>();
-        if (ROOT.equals(parentId)) {
+        if (!ROOT.equals(parentId)) {
+            result.sendResult(new ArrayList<>());
+            return;
+        }
+        // Leer los libros del disco puede tardar: se hace fuera del hilo principal.
+        result.detach();
+        final String current = bookId;
+        final boolean isPlaying = playing;
+        new Thread(() -> {
+            List<MediaBrowserCompat.MediaItem> items = new ArrayList<>();
             for (RecentBooks.Entry e : RecentBooks.list(this)) {
                 MediaDescriptionCompat.Builder d = new MediaDescriptionCompat.Builder()
                         .setMediaId(e.id)
                         .setTitle(e.title);
                 int pos = savedPosition(this, e.id);
-                d.setSubtitle(e.id.equals(bookId) ? (playing ? "Sonando" : "En pausa") : pos > 0 ? "Empezado" : "Sin empezar");
+                d.setSubtitle(e.id.equals(current) ? (isPlaying ? "Sonando" : "En pausa") : pos > 0 ? "Empezado" : "Sin empezar");
                 android.graphics.Bitmap a = RecentBooks.art(this, e.id);
                 if (a != null) d.setIconBitmap(android.graphics.Bitmap.createScaledBitmap(a, 256, 256, true));
                 items.add(new MediaBrowserCompat.MediaItem(d.build(), MediaBrowserCompat.MediaItem.FLAG_PLAYABLE));
             }
-        }
-        result.sendResult(items);
+            main.post(() -> result.sendResult(items));
+        }, "auto-libros").start();
     }
 
     /** Título del capítulo donde va la lectura (o vacío si el libro no trae capítulos). */

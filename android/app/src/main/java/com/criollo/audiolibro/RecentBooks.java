@@ -63,6 +63,9 @@ final class RecentBooks {
                 }
                 File out = new File(dir(app), safe(id) + ".json");
                 if (!tmp.renameTo(out)) Log.w(TAG, "No se pudo guardar " + out);
+                try (FileOutputStream o = new FileOutputStream(new File(dir(app), safe(id) + ".title"))) {
+                    o.write(book.optString("title", "Libro").getBytes(StandardCharsets.UTF_8));
+                }
                 trim(app);
             } catch (Exception e) {
                 Log.w(TAG, "No se pudo guardar el libro", e);
@@ -121,9 +124,25 @@ final class RecentBooks {
         if (files == null) return out;
         Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
         for (File f : files) {
-            JSONObject o = load(ctx, f.getName().substring(0, f.getName().length() - 5));
-            if (o == null) continue;
-            out.add(new Entry(o.optString("bookId"), o.optString("title", "Libro"), f.lastModified()));
+            String base = f.getName().substring(0, f.getName().length() - 5);
+            File t = new File(dir(ctx), base + ".title");
+            String title = null;
+            String id = null;
+            if (t.isFile()) {
+                try (InputStream in = new FileInputStream(t)) {
+                    byte[] b = new byte[(int) Math.min(t.length(), 4096)];
+                    int n = in.read(b);
+                    title = new String(b, 0, Math.max(0, n), StandardCharsets.UTF_8);
+                    id = base;
+                } catch (Exception ignored) { }
+            }
+            if (title == null) {
+                JSONObject o = load(ctx, base);
+                if (o == null) continue;
+                title = o.optString("title", "Libro");
+                id = o.optString("bookId");
+            }
+            out.add(new Entry(id, title, f.lastModified()));
         }
         return out;
     }
@@ -135,8 +154,10 @@ final class RecentBooks {
         for (int i = KEEP; i < files.length; i++) {
             String base = files[i].getName().substring(0, files[i].getName().length() - 5);
             if (!files[i].delete()) Log.w(TAG, "No se pudo borrar " + files[i]);
-            File png = new File(dir(ctx), base + ".png");
-            if (png.isFile() && !png.delete()) Log.w(TAG, "No se pudo borrar " + png);
+            for (String ext : new String[] { ".png", ".title" }) {
+                File extra = new File(dir(ctx), base + ext);
+                if (extra.isFile() && !extra.delete()) Log.w(TAG, "No se pudo borrar " + extra);
+            }
         }
     }
 
@@ -147,6 +168,8 @@ final class RecentBooks {
             File p = new File(dir(app), safe(id) + ".png");
             if (j.isFile() && !j.delete()) Log.w(TAG, "delete");
             if (p.isFile() && !p.delete()) Log.w(TAG, "delete");
+            File t = new File(dir(app), safe(id) + ".title");
+            if (t.isFile() && !t.delete()) Log.w(TAG, "delete");
         });
     }
 
