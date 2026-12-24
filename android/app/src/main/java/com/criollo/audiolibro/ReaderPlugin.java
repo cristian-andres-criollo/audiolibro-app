@@ -569,6 +569,28 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         });
     }
 
+    /** Posición que guardó el servicio (también al escuchar desde el widget o Android Auto). -1 si no hay. */
+    @PluginMethod
+    public void savedPosition(PluginCall call) {
+        String id = call.getString("bookId", "");
+        JSObject r = new JSObject();
+        r.put("index", ReaderService.savedPosition(getContext(), id));
+        call.resolve(r);
+    }
+
+    /** La app cambió la posición por su cuenta («Empezar desde el principio») o borró el libro. */
+    @PluginMethod
+    public void forgetPosition(PluginCall call) {
+        String id = call.getString("bookId", "");
+        int index = call.getInt("index", -1);
+        if (index >= 0) ReaderService.setSavedPosition(getContext(), id, index);
+        else {
+            getContext().getSharedPreferences("reader", Context.MODE_PRIVATE).edit().remove("pos_" + id).apply();
+            RecentBooks.delete(getContext(), id);
+        }
+        call.resolve();
+    }
+
     @PluginMethod
     public void setNowPlaying(PluginCall call) {
         String art = call.getString("art", "");

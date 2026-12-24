@@ -4,4 +4,5 @@
     <string name="title_activity_main">Audiolibro</string>
     <string name="package_name">com.criollo.audiolibro</string>
     <string name="custom_url_scheme">com.criollo.audiolibro</string>
+    <string name="widget_description">Sigue escuchando tu libro desde la pantalla de inicio</string>
 </resources>

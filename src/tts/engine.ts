@@ -90,6 +90,10 @@ export interface Engine {
   /** Estado real (el servicio nativo pudo seguir leyendo con la app cerrada). */
   state(): Promise<{ bookId: string | null; index: number; playing: boolean }>;
   openVoiceSettings?(): Promise<void>;
+  /** Posición guardada por el lector nativo (sigue al widget y Android Auto). -1 si no hay. */
+  savedPosition?(bookId: string): Promise<number>;
+  /** Fija (index ≥ 0) u olvida (index -1, libro borrado) la posición nativa. */
+  forgetPosition?(bookId: string, index: number): Promise<void>;
   /** Voz neuronal sin internet (solo en la app de Android). */
   neuralStatus(model?: string): Promise<NeuralStatus>;
   downloadNeural(model?: string): Promise<void>;

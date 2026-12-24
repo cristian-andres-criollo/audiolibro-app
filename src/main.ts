@@ -497,6 +497,7 @@ function openBookMenu(b: BookMeta) {
         b.position = 0;
         b.finished = false;
         await saveBook(b);
+        await engine.forgetPosition?.(b.id, 0);
         if (book?.id === b.id) await jump(0);
         closeSheet();
         await refreshBooks();
@@ -513,6 +514,7 @@ function openBookMenu(b: BookMeta) {
         if (st.bookId === b.id) await engine.pause();
         if (book?.id === b.id) { book = null; content = null; }
         await deleteBook(b.id);
+        await engine.forgetPosition?.(b.id, -1);
         if (b.format === 'audio') await deleteAudio(b.id).catch(() => {});
         closeSheet();
         toast('Eliminado de la biblioteca');
@@ -871,6 +873,12 @@ async function openBook(id: string, opts: { fromHistory?: boolean; show?: boolea
     current = st.index;
     playing = st.playing;
   } else {
+    // Si se escuchó desde el widget o Android Auto, la posición más nueva la tiene el lector nativo.
+    const saved = (await engine.savedPosition?.(id)) ?? -1;
+    if (saved >= 0 && saved !== meta.position && saved < data.chunks.length) {
+      meta.position = saved;
+      await saveBook(meta);
+    }
     current = Math.min(meta.position, data.chunks.length - 1);
     if (st.playing) await engine.pause();
     playing = false;

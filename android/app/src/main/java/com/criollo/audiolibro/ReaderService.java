@@ -4,7 +4,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -24,6 +23,8 @@ import android.os.PowerManager;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.support.v4.media.MediaBrowserCompat;
+import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
@@ -33,6 +34,12 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
+import androidx.media.MediaBrowserServiceCompat;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import java.util.Locale;
 import java.util.Set;
@@ -43,7 +50,7 @@ import java.util.Set;
  * segundo plano, y responde a los controles de la notificación, la pantalla
  * de bloqueo y los audífonos (MediaSession).
  */
-public class ReaderService extends Service implements TextToSpeech.OnInitListener {
+public class ReaderService extends MediaBrowserServiceCompat implements TextToSpeech.OnInitListener {
 
     public interface Listener {
         void onProgress(String bookId, int index);
@@ -66,6 +73,10 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     static final String ACTION_NEXT = "com.criollo.audiolibro.NEXT";
     static final String ACTION_PREV = "com.criollo.audiolibro.PREV";
     static final String ACTION_STOP = "com.criollo.audiolibro.STOP";
+    /** Desde el widget: leer o pausar, y una frase atrás. */
+    static final String ACTION_TOGGLE = "com.criollo.audiolibro.TOGGLE";
+    static final String ACTION_BACK = "com.criollo.audiolibro.BACK";
+    private static final String ROOT = "raiz";
 
     private final IBinder binder = new LocalBinder();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -157,6 +168,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         wakeLock.setReferenceCounted(false);
         createChannel();
         setupSession();
+        setSessionToken(session.getSessionToken());
         tts = new TextToSpeech(this, this);
         NeuralSpeaker.Callbacks callbacks = new NeuralSpeaker.Callbacks() {
             @Override public void onStart(String tag, int index) { main.post(() -> onUtteranceStart(tag + SEP + index)); }
@@ -180,7 +192,11 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     }
 
     @Override
-    public IBinder onBind(Intent intent) { return binder; }
+    public IBinder onBind(Intent intent) {
+        // Android Auto (y otros controles) entran por MediaBrowserService; la app, por el binder local.
+        if (intent != null && SERVICE_INTERFACE.equals(intent.getAction())) return super.onBind(intent);
+        return binder;
+    }
 
     @Override
     public boolean onUnbind(Intent intent) {
@@ -198,8 +214,26 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         if (action != null) {
             switch (action) {
                 case ACTION_PLAY: play(); break;
+                case ACTION_TOGGLE:
+                    // Llegó con startForegroundService: hay que pasar a primer plano ya, aunque luego se pause.
+                    forceForeground();
+                    if (playing) pauseInternal("user");
+                    else play();
+                    if (!playing) dropForeground();
+                    break;
+                case ACTION_BACK:
+                    forceForeground();
+                    if (chunks.length == 0) restoreLast();
+                    seek(index - 1);
+                    if (!playing) dropForeground();
+                    break;
                 case ACTION_PAUSE: pauseInternal("user"); break;
-                case ACTION_NEXT: seek(index + 1); break;
+                case ACTION_NEXT:
+                    forceForeground();
+                    if (chunks.length == 0) restoreLast();
+                    seek(index + 1);
+                    if (!playing) dropForeground();
+                    break;
                 case ACTION_PREV: seek(index - 1); break;
                 case ACTION_STOP:
                     pauseInternal("user");
@@ -434,16 +468,18 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         this.chunks = chunks;
         this.index = clamp(index);
         this.rate = rate;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat("rate", rate).putString("voice", voice).apply();
         parseVoice(voice);
         this.stopAt = -1;
         main.removeCallbacks(sleepRunnable);
         applyVoice();
         savePosition();
         updateSessionAndNotification();
+        persist(audioFiles, chunkFile, chunkStart);
     }
 
     void play() {
-        if (chunks.length == 0) return;
+        if (chunks.length == 0 && !restoreLast()) return;
         if (!requestFocus()) {
             notifyState(false, "focus");
             return;
@@ -492,12 +528,14 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
 
     void setRate(float r) {
         rate = r;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat("rate", r).apply();
         applyVoice();
         if (useFiles) { files.setRate(r); return; }
         if (playing) speakFrom(index);
     }
 
     void setVoice(@Nullable String voice) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("voice", voice).apply();
         if (useFiles) return; // el audiolibro grabado ya tiene su voz
         parseVoice(voice);
         applyVoice();
@@ -514,6 +552,10 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
     String getBookId() { return bookId; }
     int getIndex() { return index; }
     boolean isPlaying() { return playing; }
+
+    static void setSavedPosition(Context ctx, String bookId, int index) {
+        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("pos_" + bookId, index).apply();
+    }
 
     static int savedPosition(Context ctx, String bookId) {
         return ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getInt("pos_" + bookId, -1);
@@ -605,6 +647,14 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         session = new MediaSessionCompat(this, "Audiolibro");
         session.setCallback(new MediaSessionCompat.Callback() {
             @Override public void onPlay() { play(); }
+            @Override public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                if (mediaId != null && !mediaId.equals(bookId)) {
+                    if (playing) pauseInternal("user");
+                    if (!restore(mediaId)) return;
+                    if (listener != null) listener.onProgress(bookId, index);
+                }
+                play();
+            }
             @Override public void onPause() { pauseInternal("user"); }
             @Override public void onStop() { pauseInternal("user"); }
             @Override public void onSkipToNext() { seek(index + 1); }
@@ -635,7 +685,126 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         this.sectionStarts = starts;
         this.sectionTitles = titles;
         lastSection = -2;
+        lastWidget = null;
+        if (bookId != null) {
+            RecentBooks.saveArt(this, bookId, art);
+            persist(lastAudioFiles, lastChunkFile, lastChunkStart);
+        }
         updateSessionAndNotification();
+    }
+
+    // ───────────── libros recientes (widget y Android Auto) ─────────────
+
+    @Nullable private String[] lastAudioFiles;
+    @Nullable private int[] lastChunkFile;
+    @Nullable private double[] lastChunkStart;
+    @Nullable private String lastWidget;
+
+    private void persist(@Nullable String[] audioFiles, @Nullable int[] chunkFile, @Nullable double[] chunkStart) {
+        lastAudioFiles = audioFiles;
+        lastChunkFile = chunkFile;
+        lastChunkStart = chunkStart;
+        if (bookId == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("bookId", bookId);
+            o.put("title", title);
+            o.put("chunks", RecentBooks.toJson(chunks));
+            o.put("sectionStarts", RecentBooks.toJson(sectionStarts));
+            o.put("sectionTitles", RecentBooks.toJson(sectionTitles));
+            if (audioFiles != null && chunkFile != null && chunkStart != null) {
+                o.put("audioFiles", RecentBooks.toJson(audioFiles));
+                o.put("chunkFile", RecentBooks.toJson(chunkFile));
+                o.put("chunkStart", RecentBooks.toJson(chunkStart));
+            }
+            RecentBooks.save(this, o);
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo guardar el libro reciente", e);
+        }
+    }
+
+    /** Carga un libro guardado (con la app cerrada). Devuelve false si no está. */
+    private boolean restore(String id) {
+        JSONObject o = RecentBooks.load(this, id);
+        if (o == null) return false;
+        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String[] c = RecentBooks.strings(o.optJSONArray("chunks"));
+        if (c.length == 0) return false;
+        String[] af = o.has("audioFiles") ? RecentBooks.strings(o.optJSONArray("audioFiles")) : null;
+        int[] cf = o.has("chunkFile") ? RecentBooks.ints(o.optJSONArray("chunkFile")) : null;
+        double[] cs = o.has("chunkStart") ? RecentBooks.doubles(o.optJSONArray("chunkStart")) : null;
+        int pos = Math.max(0, savedPosition(this, id));
+        load(id, o.optString("title", ""), c, pos, p.getFloat("rate", 1f), p.getString("voice", null), af, cf, cs);
+        int[] starts = RecentBooks.ints(o.optJSONArray("sectionStarts"));
+        String[] titles = RecentBooks.strings(o.optJSONArray("sectionTitles"));
+        this.art = RecentBooks.art(this, id);
+        this.sectionStarts = starts;
+        this.sectionTitles = titles;
+        lastSection = -2;
+        lastWidget = null;
+        persist(af, cf, cs); // load() lo guardó sin capítulos
+        updateSessionAndNotification();
+        return true;
+    }
+
+    private boolean restoreLast() {
+        String last = getSharedPreferences(PREFS, MODE_PRIVATE).getString("last_book", null);
+        return last != null && restore(last);
+    }
+
+    private void forceForeground() {
+        try {
+            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0;
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type);
+            foreground = true;
+            hasNotificationShown = true;
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo pasar a primer plano", e);
+        }
+    }
+
+    private void dropForeground() {
+        if (!foreground) return;
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH);
+        foreground = false;
+        updateSessionAndNotification();
+    }
+
+    private void updateWidget() {
+        if (bookId == null) return;
+        int pct = chunks.length > 0 ? Math.round(100f * index / Math.max(1, chunks.length - 1)) : 0;
+        String chapter = sectionTitle();
+        String key = bookId + "|" + title + "|" + chapter + "|" + pct + "|" + playing;
+        if (key.equals(lastWidget)) return;
+        lastWidget = key;
+        try {
+            ReaderWidget.publish(this, bookId, title, chapter, pct, playing);
+        } catch (Exception e) {
+            Log.w(TAG, "No se pudo actualizar el widget", e);
+        }
+    }
+
+    @Override
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
+        return new BrowserRoot(ROOT, null);
+    }
+
+    @Override
+    public void onLoadChildren(String parentId, Result<List<MediaBrowserCompat.MediaItem>> result) {
+        List<MediaBrowserCompat.MediaItem> items = new ArrayList<>();
+        if (ROOT.equals(parentId)) {
+            for (RecentBooks.Entry e : RecentBooks.list(this)) {
+                MediaDescriptionCompat.Builder d = new MediaDescriptionCompat.Builder()
+                        .setMediaId(e.id)
+                        .setTitle(e.title);
+                int pos = savedPosition(this, e.id);
+                d.setSubtitle(e.id.equals(bookId) ? (playing ? "Sonando" : "En pausa") : pos > 0 ? "Empezado" : "Sin empezar");
+                android.graphics.Bitmap a = RecentBooks.art(this, e.id);
+                if (a != null) d.setIconBitmap(android.graphics.Bitmap.createScaledBitmap(a, 256, 256, true));
+                items.add(new MediaBrowserCompat.MediaItem(d.build(), MediaBrowserCompat.MediaItem.FLAG_PLAYABLE));
+            }
+        }
+        result.sendResult(items);
     }
 
     /** Título del capítulo donde va la lectura (o vacío si el libro no trae capítulos). */
@@ -685,7 +854,8 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         long actions = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE
                 | PlaybackStateCompat.ACTION_PLAY_PAUSE | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
                 | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS | PlaybackStateCompat.ACTION_FAST_FORWARD
-                | PlaybackStateCompat.ACTION_REWIND | PlaybackStateCompat.ACTION_STOP;
+                | PlaybackStateCompat.ACTION_REWIND | PlaybackStateCompat.ACTION_STOP
+                | PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID;
         session.setPlaybackState(new PlaybackStateCompat.Builder()
                 .setActions(actions)
                 .setState(playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
@@ -708,6 +878,7 @@ public class ReaderService extends Service implements TextToSpeech.OnInitListene
         }
 
         if (bookId == null) return;
+        updateWidget();
         if (!playing && !foreground && !hasNotificationShown) return;
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);

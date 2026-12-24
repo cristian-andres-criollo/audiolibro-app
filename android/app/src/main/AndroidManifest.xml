@@ -30,7 +30,21 @@
             </intent-filter>
         </activity>
 
-        <service android:name=".ReaderService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <!-- exported: Android Auto se conecta a este servicio para mostrar los libros y sus controles -->
+        <service android:name=".ReaderService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <receiver android:name=".ReaderWidget" android:exported="false" android:label="Audiolibro">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_reader_info" />
+        </receiver>
+
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
