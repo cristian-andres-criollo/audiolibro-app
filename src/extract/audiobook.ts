@@ -80,10 +80,14 @@ async function readEntries(file: Blob): Promise<Map<string, Entry>> {
   return out;
 }
 
-async function entryBlob(file: Blob, e: Entry): Promise<Blob> {
+async function dataStart(file: Blob, e: Entry): Promise<number> {
   const head = await bytes(file, e.local, e.local + 30);
   if (u32(head, 0) !== 0x04034b50) throw new Error(`Zip dañado en ${e.name}`);
-  const start = e.local + 30 + u16(head, 26) + u16(head, 28);
+  return e.local + 30 + u16(head, 26) + u16(head, 28);
+}
+
+async function entryBlob(file: Blob, e: Entry): Promise<Blob> {
+  const start = await dataStart(file, e);
   const raw = file.slice(start, start + e.compSize);
   if (e.method === 0) return raw;
   if (e.method === 8) {
@@ -97,6 +101,8 @@ export interface OpenedAudiobook {
   manifest: AudiobookManifest;
   /** El MP3 número i del paquete. */
   file(i: number): Promise<Blob>;
+  /** Dónde está el MP3 i dentro del .zip, si viene sin compresión (para copiarlo directo). */
+  range(i: number): Promise<{ start: number; length: number } | null>;
 }
 
 export async function openAudiobook(file: Blob): Promise<OpenedAudiobook> {
@@ -113,6 +119,10 @@ export async function openAudiobook(file: Blob): Promise<OpenedAudiobook> {
   return {
     manifest,
     file: i => entryBlob(file, entries.get(manifest.files[i].name)!),
+    range: async i => {
+      const e = entries.get(manifest.files[i].name)!;
+      return e.method === 0 ? { start: await dataStart(file, e), length: e.size } : null;
+    },
   };
 }
 

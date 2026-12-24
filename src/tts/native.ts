@@ -38,6 +38,7 @@ interface ReaderPlugin {
   checkPermissions(): Promise<{ notifications: string }>;
   requestPermissions(): Promise<{ notifications: string }>;
   releaseIncoming(): Promise<void>;
+  copyIncomingAudio(o: { src: string; path: string; start: number; length: number }): Promise<void>;
   addListener(event: 'incomingFile', cb: (d: IncomingFile) => void): Promise<PluginListenerHandle>;
   addListener(event: 'progress', cb: (d: { bookId: string; index: number }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'state', cb: (d: { playing: boolean; reason?: string; message?: string }) => void): Promise<PluginListenerHandle>;
@@ -61,6 +62,7 @@ export const incomingFiles = {
 export const nativeAudio = {
   write: (path: string, data: string, append: boolean) => Reader.writeAudio({ path, data, append }),
   remove: (bookId: string) => Reader.deleteAudio({ bookId }),
+  copy: (src: string, path: string, start: number, length: number) => Reader.copyIncomingAudio({ src, path, start, length }),
 };
 
 /** Motor nativo: un servicio de Android que sigue leyendo con la pantalla apagada. */

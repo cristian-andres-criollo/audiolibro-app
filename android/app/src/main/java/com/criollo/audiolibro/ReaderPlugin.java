@@ -370,6 +370,46 @@ public class ReaderPlugin extends Plugin implements ReaderService.Listener {
         });
     }
 
+    /**
+     * Copia un pedazo de un archivo recibido («Abrir con») directo a la carpeta de audio, sin pasar por base64.
+     * Sirve para sacar los MP3 del .zip (vienen sin compresión) en segundos.
+     */
+    @PluginMethod
+    public void copyIncomingAudio(PluginCall call) {
+        File f = audioFile(call.getString("path"));
+        String src = call.getString("src");
+        Long start = call.getLong("start");
+        Long length = call.getLong("length");
+        if (f == null || src == null || start == null || length == null || start < 0 || length < 0) {
+            call.reject("Datos inválidos");
+            return;
+        }
+        getBridge().execute(() -> {
+            try {
+                File in = new File(src).getCanonicalFile();
+                String root = incomingDir().getCanonicalPath() + File.separator;
+                if (!in.getPath().startsWith(root)) throw new java.io.IOException("Origen no permitido");
+                File dir = f.getParentFile();
+                if (dir != null && !dir.exists() && !dir.mkdirs()) throw new java.io.IOException("No se pudo crear " + dir);
+                try (java.io.FileInputStream is = new java.io.FileInputStream(in);
+                     FileOutputStream os = new FileOutputStream(f, false)) {
+                    java.nio.channels.FileChannel ic = is.getChannel();
+                    java.nio.channels.FileChannel oc = os.getChannel();
+                    long pos = start, left = length;
+                    while (left > 0) {
+                        long n = ic.transferTo(pos, left, oc);
+                        if (n <= 0) throw new java.io.IOException("El archivo terminó antes de tiempo");
+                        pos += n;
+                        left -= n;
+                    }
+                }
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("No se pudo guardar el audio: " + e.getMessage());
+            }
+        });
+    }
+
     /** Borra la carpeta de audio de un libro. */
     @PluginMethod
     public void deleteAudio(PluginCall call) {

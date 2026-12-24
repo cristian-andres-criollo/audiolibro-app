@@ -3,7 +3,7 @@ import type { AudioInfo } from '../types';
 import { deleteAudioOf, getAudio, putAudio } from './db';
 
 const native = () => Capacitor.isNativePlatform();
-const PIECE = 3 * 512 * 1024; // múltiplo de 3: cada pedazo en base64 sin relleno intermedio
+const PIECE = 3 * 1024 * 1024; // múltiplo de 3: cada pedazo en base64 sin relleno intermedio
 
 const fileKey = (bookId: string, i: number) => `${bookId}/${String(i + 1).padStart(3, '0')}.mp3`;
 
@@ -32,6 +32,12 @@ export async function saveAudioFile(bookId: string, i: number, blob: Blob, onByt
     onBytes(part.size);
     off += PIECE;
   } while (off < blob.size);
+}
+
+/** Android: copia el MP3 i directo desde el .zip recibido, sin pasar por la web (mucho más rápido). */
+export async function copyAudioFromZip(bookId: string, i: number, zipPath: string, start: number, length: number): Promise<void> {
+  const { nativeAudio } = await import('../tts/native');
+  await nativeAudio.copy(zipPath, fileKey(bookId, i), start, length);
 }
 
 const urls = new Map<string, string>();

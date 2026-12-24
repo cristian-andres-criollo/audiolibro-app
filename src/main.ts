@@ -4,7 +4,7 @@ import type { BookContent, BookMeta, Section } from './types';
 import { detectFormat, extractFile } from './extract';
 import { isAudiobookFile, openAudiobook } from './extract/audiobook';
 import { toSpeech } from './extract/chunk';
-import { audioSources, deleteAudio, saveAudioFile } from './storage/audio';
+import { audioSources, copyAudioFromZip, deleteAudio, saveAudioFile } from './storage/audio';
 import { deleteBook, getBook, getContent, getSetting, listBooks, requestPersistence, saveBook, setSetting } from './storage/db';
 import { createEngine } from './tts';
 import {
@@ -459,8 +459,8 @@ function importProgress(title: string) {
   };
 }
 
-async function importFile(file: File) {
-  if (isAudiobookFile(file)) return importAudiobook(file);
+async function importFile(file: File, nativePath?: string) {
+  if (isAudiobookFile(file)) return importAudiobook(file, nativePath);
   const format = detectFormat(file);
   if (!format) {
     toast('Ese tipo de archivo no lo leo todavía. Usa PDF, EPUB, TXT o un audiolibro .zip.');
@@ -494,7 +494,8 @@ async function importFile(file: File) {
 }
 
 /** Audiolibro grabado con la voz clonada (paquete .zip del cuaderno de Colab). */
-async function importAudiobook(file: File) {
+/** nativePath: ruta del .zip ya copiado por Android («Abrir con»): el audio se copia directo, sin base64. */
+async function importAudiobook(file: File, nativePath?: string) {
   const p = importProgress(file.name);
   const id = newId();
   try {
@@ -503,9 +504,17 @@ async function importAudiobook(file: File) {
     let done = 0;
     const total = file.size || 1;
     for (let i = 0; i < m.files.length; i++) {
+      const label = `Guardando el audio · parte ${i + 1} de ${m.files.length}`;
+      const range = nativePath ? await pkg.range(i) : null;
+      if (range && nativePath) {
+        p.set(label, Math.min(100, (done / total) * 100));
+        await copyAudioFromZip(id, i, nativePath, range.start, range.length);
+        done += range.length;
+        continue;
+      }
       await saveAudioFile(id, i, await pkg.file(i), n => {
         done += n;
-        p.set(`Guardando el audio · parte ${i + 1} de ${m.files.length}`, Math.min(100, (done / total) * 100));
+        p.set(label, Math.min(100, (done / total) * 100));
       });
     }
     const chunks = m.chunks.map(c => c.text);
@@ -1520,7 +1529,7 @@ async function listenIncomingFiles() {
         const res = await fetch(Capacitor.convertFileSrc(d.path));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
-        await importFile(new File([blob], d.name || 'archivo.zip', { type: d.type || blob.type }));
+        await importFile(new File([blob], d.name || 'archivo.zip', { type: d.type || blob.type }), d.path);
       } catch (err) {
         console.error(err);
         toast(`No pude abrir el archivo: ${(err as Error).message ?? err}`, 7000);
